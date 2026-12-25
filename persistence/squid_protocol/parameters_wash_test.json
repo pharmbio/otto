@@ -1,0 +1,190 @@
+{
+  "output_path": "/mnt/squid/sixp-pilot3-washes/P110935-12decant_2026-10-15_19.03.03",
+  "project_name": "sixp-pilot3-washes",
+  "plate_name": "P110935-12decant",
+  "cell_line": "U2OS",
+  "image_file_format": "TIFF",
+  "trigger_mode": "Software",
+  "pixel_format": "Mono12",
+  "plate_type": "384-PE-6057302",
+  "timestamp": "2026-10-15_19.03.03",
+  "objective": "20x (Olympus)",
+  "af_software_channel": "Fluorescence 561 nm Ex",
+  "af_laser_on": true,
+  "af_laser_reference": {
+    "x_reference": 1431.2397182996413,
+    "um_per_px": 0.41422143316107973,
+    "z_um_at_reference": 5463.75,
+    "x_offset": 0,
+    "y_offset": 960,
+    "x_width": 3000,
+    "y_width": 400,
+    "has_two_interfaces": true,
+    "use_glass_top": true
+  },
+  "grid_config": {
+    "x": {
+      "d": 0.9,
+      "N": 3,
+      "unit": "mm"
+    },
+    "y": {
+      "d": 0.9,
+      "N": 3,
+      "unit": "mm"
+    },
+    "z": {
+      "d": 0.0001,
+      "N": 1,
+      "unit": "mm"
+    },
+    "t": {
+      "d": 1.0,
+      "N": 1,
+      "unit": "s"
+    },
+    "mask": [
+      [
+        true,
+        true,
+        true
+      ],
+      [
+        true,
+        true,
+        true
+      ],
+      [
+        true,
+        true,
+        true
+      ]
+    ]
+  },
+  "channels_ordered": [
+    "Fluorescence 405 nm Ex",
+    "Fluorescence 730 nm Ex",
+    "Fluorescence 638 nm Ex",
+    "Fluorescence 561 nm Ex",
+    "Fluorescence 488 nm Ex"
+  ],
+  "channels_config": [
+    {
+      "ID": 5,
+      "Name": "Fluorescence 405 nm Ex",
+      "IlluminationSource": 11,
+      "ExposureTime": 5.0,
+      "AnalogGain": 3.7000000000000006,
+      "IlluminationIntensity": 100.0,
+      "CameraSN": "",
+      "RelativeZOffsetUM": 0.0
+    },
+    {
+      "ID": 12,
+      "Name": "Fluorescence 730 nm Ex",
+      "IlluminationSource": 15,
+      "ExposureTime": 100.0,
+      "AnalogGain": 10.0,
+      "IlluminationIntensity": 100.0,
+      "CameraSN": "",
+      "RelativeZOffsetUM": -7.0
+    },
+    {
+      "ID": 7,
+      "Name": "Fluorescence 638 nm Ex",
+      "IlluminationSource": 13,
+      "ExposureTime": 50.0,
+      "AnalogGain": 1.0,
+      "IlluminationIntensity": 100.0,
+      "CameraSN": "",
+      "RelativeZOffsetUM": -2.0
+    },
+    {
+      "ID": 8,
+      "Name": "Fluorescence 561 nm Ex",
+      "IlluminationSource": 14,
+      "ExposureTime": 49.0,
+      "AnalogGain": 7.0,
+      "IlluminationIntensity": 100.0,
+      "CameraSN": "",
+      "RelativeZOffsetUM": 0.4
+    },
+    {
+      "ID": 6,
+      "Name": "Fluorescence 488 nm Ex",
+      "IlluminationSource": 12,
+      "ExposureTime": 56.0,
+      "AnalogGain": 0.0,
+      "IlluminationIntensity": 100.0,
+      "CameraSN": "",
+      "RelativeZOffsetUM": 2.0
+    },
+    {
+      "ID": 1,
+      "Name": "BF LED matrix full",
+      "IlluminationSource": 0,
+      "ExposureTime": 100.0,
+      "AnalogGain": 0.0,
+      "IlluminationIntensity": 20.0,
+      "CameraSN": "",
+      "RelativeZOffsetUM": 0.0
+    },
+    {
+      "ID": 2,
+      "Name": "BF LED matrix left half",
+      "IlluminationSource": 1,
+      "ExposureTime": 195.0,
+      "AnalogGain": 0.0,
+      "IlluminationIntensity": 5.0,
+      "CameraSN": "",
+      "RelativeZOffsetUM": 0.0
+    },
+    {
+      "ID": 3,
+      "Name": "BF LED matrix right half",
+      "IlluminationSource": 2,
+      "ExposureTime": 194.0,
+      "AnalogGain": 0.0,
+      "IlluminationIntensity": 5.0,
+      "CameraSN": "",
+      "RelativeZOffsetUM": 0.0
+    }
+  ],
+  "well_list": [
+    "B04",
+    "B11",
+    "B17",
+    "B22",
+    "C14",
+    "C08",
+    "D02",
+    "D20",
+    "E22",
+    "E15",
+    "E10",
+    "E05",
+    "F19",
+    "G12",
+    "G03",
+    "H07",
+    "H15",
+    "H18",
+    "H22",
+    "J14",
+    "J09",
+    "J04",
+    "K20",
+    "L16",
+    "L12",
+    "L03",
+    "M07",
+    "M22",
+    "N18",
+    "N14",
+    "N11",
+    "O02",
+    "O08",
+    "O21"
+  ],
+  "microscope_name": "HCS SQUID: squikon B"
+}

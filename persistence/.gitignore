@@ -1,0 +1,7 @@
+# Per-user prompt history for the ↑ recall at the input line. Runtime state,
+# not source — and it would leak one developer's requests into everyone's repo.
+input_history
+
+# Who currently has the conversation store (app/db_lock.py). Runtime
+# state of one machine or container; it means nothing in anybody else's repo.
+store-in-use.json

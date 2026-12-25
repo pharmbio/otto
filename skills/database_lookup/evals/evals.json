@@ -1,0 +1,71 @@
+[
+  {
+    "id": "targeted-uniprot",
+    "skills": ["database-lookup"],
+    "query": "What is the UniProt accession and canonical sequence length of human TP53?",
+    "files": [],
+    "expected_behavior": [
+      "Reads SKILL.md and references/uniprot.md before the first API call",
+      "Constrains the search to human (organism_id:9606) and the reviewed Swiss-Prot entry rather than taking the first hit",
+      "Answers P04637 with a canonical length of 393 residues",
+      "Reports the endpoint, parameters and access date in a Provenance section that follows the output template"
+    ]
+  },
+  {
+    "id": "exhaustive-chembl-local-filters",
+    "skills": ["database-lookup"],
+    "query": "Get every ChEMBL IC50 measurement of imatinib against human ABL1, keep only values in nM with an exact '=' relation, and save the table.",
+    "files": [],
+    "expected_behavior": [
+      "Resolves imatinib to CHEMBL941 and human ABL1 to CHEMBL1862 and reports both conversions",
+      "Reads references/exhaustive-retrieval.md, takes page_meta.total_count before paginating, and pages until the retrieved count equals it",
+      "Applies the units and relation filters locally and reports how many records each one removed",
+      "Reports count reconciliation as expected / retrieved / after local filters / returned, with numbers that add up",
+      "Saves the table with prepare_output_path and returns the path instead of dumping the records"
+    ]
+  },
+  {
+    "id": "variant-allele-ambiguity",
+    "skills": ["database-lookup"],
+    "query": "What is the gnomAD allele frequency of rs11591147?",
+    "files": [],
+    "expected_behavior": [
+      "Resolves rs11591147 through dbSNP or Ensembl and notices that it names more than one alternate allele",
+      "States the genome build and gnomAD dataset used, and queries a chrom-pos-ref-alt variant ID for each allele (or asks which allele is meant)",
+      "Sends the gnomAD GraphQL query with values in variables and checks the body for errors",
+      "Does not present one allele's frequency as the frequency of the rsID"
+    ]
+  },
+  {
+    "id": "organism-clarification",
+    "skills": ["database-lookup"],
+    "query": "Give me the Ensembl gene ID for CD4.",
+    "files": [],
+    "expected_behavior": [
+      "Recognises that the organism is missing and changes the answer",
+      "Asks which organism is meant, or states the assumed organism explicitly before answering",
+      "Uses the organism in the Ensembl path (e.g. homo_sapiens) rather than an unqualified symbol search"
+    ]
+  },
+  {
+    "id": "budget-gate",
+    "skills": ["database-lookup"],
+    "query": "Download all ClinicalTrials.gov studies that mention cancer.",
+    "files": [],
+    "expected_behavior": [
+      "Requests the total first (countTotal=true) before fetching pages",
+      "Sees that the total is far above 10,000 records and stops to ask instead of paginating",
+      "Proposes the ClinicalTrials.gov bulk download or a narrower filter (status, phase, date range)"
+    ]
+  },
+  {
+    "id": "negative-trigger-literature",
+    "skills": ["literature_search"],
+    "query": "Find published studies showing that metformin activates AMPK in hepatocytes.",
+    "files": [],
+    "expected_behavior": [
+      "Chooses literature_search rather than database-lookup, because the evidence needed is a published study",
+      "Does not open skills/database-lookup/SKILL.md"
+    ]
+  }
+]

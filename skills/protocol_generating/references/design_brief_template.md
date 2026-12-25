@@ -1,0 +1,1 @@
+../../protocol_design/references/design_brief_template.md

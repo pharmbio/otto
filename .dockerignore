@@ -1,0 +1,39 @@
+# What never belongs in the build context. The two big ones are not optional:
+# .venv is a host build (and a macOS one at that), and persistence holds
+# the checkpoint database, hundreds of MB of it. The container gets persistence
+# and the run files from bind mounts instead (see docker-compose.yml).
+.venv/
+venv/
+persistence/
+outputs/
+.git/
+.github/
+
+# The lab-automation template parked under cage2_automation/: a postgres volume and a
+# separate checkout. Otto imports none of it, and pgdata alone is ~64 MB.
+cage2_automation/pgdata/
+cage2_automation/platform_status_db/
+
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+
+# Secrets stay out of the image: the API key is passed in at run time
+# (env_file in docker-compose.yml).
+.env
+.env.*
+
+.DS_Store
+*.swp
+node_modules/
+.claude/
+.claude_cache
+CLAUDE.md
+REFRACTOR_NOTE.md
+REFRACTOR_PLAN.md
+CONTEXT_MANAGE.md
+outputs/

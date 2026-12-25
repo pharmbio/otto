@@ -1,0 +1,30 @@
+# uv-managed virtualenv (uv sync rebuilds it; it does not survive a copy)
+.venv/
+
+# OPENLLM_API_KEY
+.env
+
+# The conversation store (app/agent_runner.py). Hundreds of MB of
+# runtime state, and the only copy is on the machine that wrote it — so it is
+# ignored here and backed up by hand, never committed.
+persistence/*.sqlite
+persistence/*.sqlite-wal
+persistence/*.sqlite-shm
+
+# Build and tool droppings
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+.DS_Store
+.claude/
+.claude_cache
+CLAUDE.md
+REFRACTOR_NOTE.md
+REFRACTOR_PLAN.md
+CONTEXT_MANAGE.md
+outputs/
+system_description.md

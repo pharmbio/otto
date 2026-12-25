@@ -1,0 +1,67 @@
+# docker-compose.yml for Otto.
+#
+# One service: the agent's web GUI, built from the Dockerfile beside this file.
+#
+#   docker compose up --build otto        # then open http://localhost:8080
+#
+# The lab-automation template's services (labscheduler, laborchestrator,
+# postgres, platform_status_db, the SiLA servers) are not here: Otto needs
+# none of them, and their code is no longer part of this tree.
+
+services:
+  # ---------------------------------------------------------------------------
+  # Otto — the agent and its web GUI (web/), built by ./Dockerfile.
+  #
+  # The only service here. Otto talks to nothing else over this network:
+  # labscheduler and laborchestrator are imported as libraries by the
+  # validator, and the BlueWasher interface service is reached over HTTP at
+  # WASHER_SERVICE_URL.
+  #
+  # Bridge networking, so the published port works the same on macOS and Linux.
+  # ---------------------------------------------------------------------------
+  otto:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: otto-web:local
+    ports:
+      # host:container — move the GUI with OTTO_WEB_PORT, e.g. 9000:8080
+      - "${OTTO_WEB_PORT:-8080}:8080"
+    env_file:
+      # OPENLLM_API_KEY. The file is kept out of the image (.dockerignore).
+      - .env
+    environment:
+      OTTO_WEB_HOST: 0.0.0.0
+      OTTO_WEB_PORT: 8080
+      OTTO_WEB_OPEN_BROWSER: 0
+      # The BlueWasher interface service as seen from inside the container.
+      # Default: the service running on the host machine.
+      WASHER_SERVICE_URL: ${WASHER_SERVICE_URL:-http://host.docker.internal:8100}
+    volumes:
+      # Everything the agent writes or the lab reads stays on the host, so the
+      # work survives `docker compose down` and the orchestrator can see it.
+      - ./outputs:/app/outputs
+      - ./skills:/app/skills
+      - ./cage2_automation:/app/cage2_automation
+      # The conversation store, shared with `python otto.py` on the host, so
+      # a run started in one is open in the other. Sharing a SQLite file across
+      # the container boundary needs two things that are not the defaults, both
+      # in the code rather than here:
+      #   · the database never runs in WAL mode (agent_runner.JOURNAL_MODE).
+      #     WAL keeps committed rows in a side file indexed through shared
+      #     memory, which a Docker Desktop bind mount on macOS cannot carry
+      #     across; that is what destroyed the stored conversations on
+      #     2026-12-25. A rollback journal puts every committed byte in the
+      #     database file before the commit returns.
+      #   · one writer at a time (app/db_lock.py). The POSIX locks SQLite would
+      #     normally rely on do not cross the mount either, so each front end
+      #     claims the store in a file beside it and refuses to start when
+      #     another holds it.
+      - ./persistence:/app/persistence
+    extra_hosts:
+      # host.docker.internal is built in on Docker Desktop; on Linux this adds it.
+      - "host.docker.internal:host-gateway"
+    # Files written into the mounts above are owned by this user. Run as
+    # yourself with: OTTO_UID=$(id -u) OTTO_GID=$(id -g) docker compose up otto
+    user: "${OTTO_UID:-0}:${OTTO_GID:-0}"
+    restart: unless-stopped

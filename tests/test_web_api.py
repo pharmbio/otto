@@ -1,0 +1,160 @@
+"""The HTTP surface: what a browser may ask for, and what it is told when it may not.
+
+Offline: no model is built, and the conversation database is a temp file.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import agent_runner
+from web import app as webapp
+from web import session as websession
+
+
+@pytest.fixture
+def client(output_root, tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_runner, "PERSISTENCE_DIR", tmp_path / "db")
+    monkeypatch.setattr(agent_runner, "DB_PATH", tmp_path / "db" / "meta.sqlite")
+    monkeypatch.setattr(agent_runner, "_read_checkpointer", None)
+    (output_root / "run-1").mkdir(parents=True)
+    (output_root / "run-1" / "brief.md").write_text("# Wash plan\n\nSpin at **800 rpm**.\n")
+    with TestClient(webapp.app) as test_client:
+        yield test_client
+
+
+# ---------------------------------------------------------------------------- #
+# The page and the installation
+# ---------------------------------------------------------------------------- #
+def test_the_page_is_served_at_the_root(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "<title>Otto</title>" in response.text
+    assert "/static/app.js" in response.text
+
+
+def test_state_describes_this_installation(client):
+    state = client.get("/api/state").json()
+    assert state["model"]
+    assert {root["key"] for root in state["roots"]} == {"outputs", "processes", "skills"}
+    assert state["port"] == 8080
+    assert "api_key_set" in state
+
+
+# ---------------------------------------------------------------------------- #
+# Files
+# ---------------------------------------------------------------------------- #
+def test_a_folder_lists_its_files(client):
+    listing = client.get("/api/files", params={"root": "outputs", "path": "run-1"}).json()
+    assert [f["name"] for f in listing["files"]] == ["brief.md"]
+
+
+def test_a_path_outside_the_roots_is_a_plain_refusal(client):
+    response = client.get("/api/files", params={"root": "outputs", "path": "../../etc"})
+    assert response.status_code == 400
+    assert "must stay inside" in response.json()["error"]
+
+
+def test_a_preview_comes_back_rendered(client):
+    view = client.get("/api/files/preview",
+                      params={"root": "outputs", "path": "run-1/brief.md"}).json()
+    assert view["kind"] == "markdown"
+    assert "<strong>800 rpm</strong>" in view["html"]
+
+
+def test_a_file_can_be_downloaded(client):
+    response = client.get("/api/files/raw",
+                          params={"root": "outputs", "path": "run-1/brief.md", "download": 1})
+    assert response.status_code == 200
+    assert "attachment" in response.headers["content-disposition"]
+    assert response.text.startswith("# Wash plan")
+
+
+def test_the_read_only_root_refuses_a_delete(client):
+    response = client.request("DELETE", "/api/files",
+                              params={"root": "skills", "path": "literature_search/SKILL.md"})
+    assert response.status_code == 400
+    assert "read-only" in response.json()["error"]
+
+
+def test_a_file_can_be_uploaded_renamed_and_deleted(client, output_root):
+    upload = client.post("/api/files/upload", data={"root": "outputs", "path": "run-1"},
+                         files={"file": ("plate.png", b"not really a png", "image/png")})
+    assert upload.status_code == 200
+    assert (output_root / "run-1" / "plate.png").exists()
+
+    renamed = client.post("/api/files/rename", json={"root": "outputs",
+                                                     "path": "run-1/plate.png", "name": "p2.png"})
+    assert renamed.json()["rel"] == "run-1/p2.png"
+
+    deleted = client.request("DELETE", "/api/files",
+                             params={"root": "outputs", "path": "run-1/p2.png"})
+    assert deleted.json()["deleted"] == "run-1/p2.png"
+    assert not (output_root / "run-1" / "p2.png").exists()
+
+
+def test_the_validator_only_takes_a_process_file(client):
+    response = client.post("/api/validate", json={"root": "outputs", "path": "run-1/brief.md"})
+    assert response.status_code == 400
+    assert ".py" in response.json()["detail"]
+
+
+# ---------------------------------------------------------------------------- #
+# Conversations
+# ---------------------------------------------------------------------------- #
+def test_a_new_conversation_is_only_an_id_until_it_is_used(client):
+    created = client.post("/api/conversations", json={}).json()
+    assert created["id"]
+    listed = client.get("/api/conversations").json()
+    assert created["id"] not in [c["id"] for c in listed["conversations"]]
+
+
+def test_a_conversation_comes_back_as_events(client, monkeypatch):
+    monkeypatch.setattr(websession, "history_events", lambda _id: [
+        {"type": "user", "kind": "request", "text": "hello"},
+    ])
+    data = client.get("/api/conversations/run-1").json()
+    assert data["state"] == "idle"
+    assert data["events"][0]["text"] == "hello"
+    assert data["scope"] == {"root": "outputs", "rel": "run-1"}
+
+
+def test_an_empty_request_is_refused(client):
+    response = client.post("/api/conversations/run-1/message", json={"text": "   "})
+    assert response.status_code == 400
+
+
+def test_a_second_run_is_refused_while_one_is_working(client, monkeypatch):
+    held = websession.RUN_LOCK.acquire(blocking=False)
+    assert held
+    try:
+        response = client.post("/api/conversations/run-1/message", json={"text": "go"})
+        assert response.status_code == 409
+        assert "working" in response.json()["detail"]
+    finally:
+        websession.RUN_LOCK.release()
+
+
+def test_answering_a_question_nobody_asked_is_refused(client):
+    response = client.post("/api/conversations/run-1/answer",
+                           json={"gate_id": "x", "choice": "approve"})
+    assert response.status_code == 409
+
+
+def test_a_run_that_is_working_cannot_be_deleted(client, monkeypatch):
+    monkeypatch.setattr(websession, "busy_with", lambda: "run-1")
+    response = client.request("DELETE", "/api/conversations/run-1")
+    assert response.status_code == 409
+
+
+def test_the_event_stream_starts_with_a_snapshot(client, monkeypatch):
+    monkeypatch.setattr(websession, "history_events", lambda _id: [])
+    with client.stream("GET", "/api/conversations/run-1/stream") as response:
+        assert response.headers["content-type"].startswith("text/event-stream")
+        first = next(response.iter_lines())
+        payload = json.loads(first.removeprefix("data: "))
+    assert payload["type"] == "snapshot"
+    assert payload["state"] == "idle"
