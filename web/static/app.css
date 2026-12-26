@@ -1,3 +1,10 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: brand · redesign: restyle
+ * paper: oklch(0.95 0.008 55) · accent: oklch(0.52 0.21 28) · display: system sans · body: system sans
+ * nav: kept (top bar, two tabs) · signature: kept (the numbered step log) · states: working, idle, pass, fail, wait
+ * axes: warm paper/system sans/brand red · posture: instrument · contrast: pass · v2.0.0 */
+/* Hallmark · pre-emit critique: P4 H5 E4 S5 R5 V4 · weakest: E, the 4px scale is not swept through
+ * the whole sheet — the layout was kept, so 24b is reported as a note, not rebuilt */
+
 /* Otto — the lab agent in a browser.
  *
  * One surface, not two. An earlier pass put Maestro's dark casing around a
@@ -6,84 +13,128 @@
  * read as a hole and every bordered box inside it added to the noise.
  *
  * What is kept from the instrument software this is modelled on: panels with
- * tiny capital titles, dense rows, a single blue for selection and focus, a
- * status bar that always says what the machine is doing, and no decoration
- * that does not report something. What is dropped: the two-tone casing, most
- * borders, and half the type sizes.
+ * quiet titles, dense rows, one accent for selection and focus, a status bar
+ * that always says what the machine is doing, and no decoration that does not
+ * report something. What is dropped: the two-tone casing, most borders, half
+ * the type sizes, and — since the restyle — the tracked capitals.
+ *
+ * The colours are Otto's own. The wordmark's red is the only accent, the
+ * taupe of its eyes is the second neutral, and its ink and paper are the
+ * text and the bars. Nothing here is a hue somebody liked: every value
+ * below comes off the logo sheet.
  *
  * Two families and one short scale, so nothing is a size by accident:
- *   10 / 10.5px  badges and the small capitals of panel titles   (mono)
- *   11.5 / 12px  dense data: ids, paths, step rows, code, tables (mono)
+ *   11.5px       small labels: panel titles, captions, block labels   (text)
+ *   11.5 / 12px  dense data: ids, paths, step rows, code, tables      (mono)
  *   13px         the interface itself: rows, buttons, labels
  *   14.5px       prose the agent wrote, and what you type
  *   15-18px      headings inside Markdown, nothing else
+ *
+ * Labels are sentence case in the body face. Tracked capitals read as
+ * shouting beside the work, and in a window that is mostly work they were
+ * the loudest thing on screen.
  *
  * The theme switch takes the whole window with it, light or dark.
  */
 
 /* ---------------------------------------------------------------- tokens -- */
 :root {
-  --app:        #e9ecef;   /* behind the panes: the seams between them     */
+  /* Surfaces, warmed to the logo's paper (#F1ECE9) instead of a cool grey. */
+  --app:        #e3dbd5;   /* behind the panes: the seams between them     */
   --surface:    #ffffff;   /* where the work is read                       */
-  --surface-2:  #f6f7f9;   /* panels: run list, file list                  */
-  --surface-3:  #eceff2;   /* bars: titles, status, composer               */
-  --line:       #dde2e6;
-  --line-firm:  #c3cad0;
+  --surface-2:  #f7f4f2;   /* panels: run list, file list                  */
+  --surface-3:  #f1ece9;   /* bars: titles, status, composer — Otto's paper */
+  --line:       #e4dcd6;
+  --line-firm:  #c9bdb4;
 
-  --ink:        #1c2024;
-  --ink-2:      #596068;
-  --ink-3:      #889098;
+  --ink:        #2b211c;   /* the wordmark's ink                           */
+  --ink-2:      #6b5d55;
+  --ink-3:      #786860;
 
-  --accent:      #2b6ea3;  /* Schrödinger's selection blue, darkened for text */
-  --accent-line: #70b0de;  /* the sampled value, for rules and marks         */
-  --accent-soft: #dceaf5;  /* a selected row                                 */
-  --accent-fill: #3d8ac0;  /* a filled button                                */
+  /* The logo's red is the accent and nothing else is: the primary action,
+   * focus, the current tab, and a live reading. The current row takes the
+   * taupe wash instead, so "where I am" is never confused with "this failed". */
+  --accent:      #b0141a;  /* red darkened for text on paper               */
+  --accent-line: #cb1319;  /* the wordmark's own red: rules and marks      */
+  --accent-soft: #efe7e1;  /* a selected row: the taupe, barely there      */
+  --accent-fill: #cb1319;  /* a filled button                              */
   --on-accent:   #ffffff;
+  --taupe:       #a48a7b;  /* the eyes of the mark: the second neutral     */
+  --live:        #7a6450;  /* working, running: the taupe, dark enough to read */
+  --wordmark:    #cb1319;  /* red on paper, white on dark, per the sheet   */
 
-  --pass: #1f7a4d;
-  --fail: #b03a2e;
-  --warn: #8a6209;
-  --info: #2b6ea3;
-  --pass-soft: #eaf5ef;
-  --fail-soft: #fbeeec;
-  --warn-soft: #faf3e3;
-  --info-soft: #eaf2f8;
+  /* A verdict is never the brand red: it is browner and it always carries a
+   * word or a glyph as well, so colour is not doing the work alone. */
+  --pass: #3f6b45;
+  --fail: #8e2a1c;
+  --warn: #8a5a12;
+  --info: #6b5d55;
+  --pass-soft: #edf3ee;
+  --fail-soft: #fbeeeb;
+  --warn-soft: #f8f1e4;
+  --info-soft: #f2eeeb;
+
+  /* Highlighting: three hues and a weight, warmed to match the page. */
+  --hl-key:     #8e2a1c;
+  --hl-str:     #3f6b45;
+  --hl-num:     #7a5a2a;
+  --hl-comment: #8a7a70;
 
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
   --text: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 
+  /* Motion is state, never decoration. Two durations, one curve. */
+  --ease-out:  cubic-bezier(0.23, 1, 0.32, 1);
+  --dur-micro: 100ms;
+  --dur-short: 160ms;
+
+  /* Depth and the one solid alert, which must carry white in both themes. */
+  --shadow-lift: 0 6px 20px rgba(28, 18, 14, 0.20);
+  --shadow-float: 0 10px 34px rgba(28, 18, 14, 0.22);
+  --backdrop: rgba(28, 18, 14, 0.42);
+  --fail-solid: #8e2a1c;
+
   --radius: 3px;
+  --radius-lg: 6px;          /* the one decision surface: the approval gate */
   --rail-w: 252px;
   --side-w: 392px;
   --measure: 860px;
 }
 
 [data-theme="dark"] {
-  --app:        #121416;
-  --surface:    #1d2023;
-  --surface-2:  #212528;
-  --surface-3:  #272b2f;
-  --line:       #32373c;
-  --line-firm:  #434a50;
+  --app:        #14100e;
+  --surface:    #1e1917;
+  --surface-2:  #221c1a;
+  --surface-3:  #2a2320;
+  --line:       #372e2a;
+  --line-firm:  #4a3f3a;
 
-  --ink:        #e0e4e8;
-  --ink-2:      #a0a8af;
-  --ink-3:      #767e86;
+  --ink:        #ede5e0;
+  --ink-2:      #b3a69e;
+  --ink-3:      #968880;
 
-  --accent:      #8ec4ea;
-  --accent-line: #5f9ac6;
-  --accent-soft: #1d3346;
-  --accent-fill: #3d7ba8;
+  --accent:      #ee6f6a;
+  --accent-line: #d9443f;
+  --accent-soft: #2e2522;
+  --accent-fill: #cb1319;
   --on-accent:   #ffffff;
+  --taupe:       #a48a7b;
+  --live:        #c9a98f;
+  --wordmark:    #ede5e0;  /* the mark goes white on dark; the eyes stay taupe */
 
-  --pass: #6fc096;
-  --fail: #e58878;
-  --warn: #d4ab57;
-  --info: #8ec4ea;
-  --pass-soft: #16251e;
-  --fail-soft: #2a1a18;
-  --warn-soft: #251f14;
-  --info-soft: #16242f;
+  --pass: #7fb387;
+  --fail: #e8897a;
+  --warn: #d4a65c;
+  --info: #b3a69e;
+  --pass-soft: #1b2620;
+  --fail-soft: #2c1d19;
+  --warn-soft: #282018;
+  --info-soft: #262020;
+
+  --hl-key:     #e8897a;
+  --hl-str:     #7fb387;
+  --hl-num:     #d4a65c;
+  --hl-comment: #8c7e75;
 }
 
 * { box-sizing: border-box; }
@@ -91,7 +142,8 @@
 /* a [hidden] element is hidden, whatever display a rule below gives it */
 [hidden] { display: none !important; }
 
-html, body { height: 100%; margin: 0; }
+/* clip, not hidden: hidden on a scroll container kills position: sticky */
+html, body { height: 100%; margin: 0; overflow-x: clip; }
 
 body {
   background: var(--app);
@@ -102,7 +154,7 @@ body {
   -webkit-font-smoothing: antialiased;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow-y: hidden;
 }
 
 button, input, textarea, select { font: inherit; color: inherit; }
@@ -113,13 +165,36 @@ a { color: var(--accent); }
 
 :focus-visible { outline: 2px solid var(--accent-line); outline-offset: 1px; }
 
-/* the one micro-label style, used by every panel title and field caption */
+/* Every pressable thing answers the press. 160ms is under the threshold where
+ * a button starts to feel like it is thinking about it. */
+.btn, .icon-btn, .pane-head button, .tabs button {
+  transition: transform var(--dur-short) var(--ease-out),
+              background-color var(--dur-micro) ease,
+              border-color var(--dur-micro) ease,
+              color var(--dur-micro) ease;
+}
+
+.btn:active:not(:disabled),
+.icon-btn:active,
+.pane-head button:active,
+.tabs button:active { transform: scale(0.97); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* the one small-label style, used by every panel title and field caption */
 .cap, .pane-head, .block-label, .step-detail .cap, .nb-cell > .cap,
 .statusbar .field span, .gate .kind, .empty strong, .drawer h3, .lint h4 {
-  font-family: var(--mono);
-  font-size: 10.5px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  font-family: var(--text);
+  font-size: 11.5px;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 /* ---------------------------------------------------------------- topbar -- */
@@ -135,23 +210,20 @@ a { color: var(--accent); }
 .mark {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   padding: 0 16px 0 14px;
-  font-family: var(--mono);
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.26em;
-  color: var(--ink);
-  text-transform: lowercase;
+  color: var(--wordmark);
 }
+
+/* The mark off the logo sheet: the rings take the ink of the theme, the eyes
+ * keep their taupe in both. It is the only place the red appears at size. */
+.mark svg { display: block; height: 18px; width: auto; }
 
 .mark span {
   font-family: var(--text);
   font-size: 11.5px;
   font-weight: 400;
-  letter-spacing: 0.04em;
-  color: var(--ink-3);
-  text-transform: none;
+  color: var(--ink-2);
 }
 
 .tabs { display: flex; align-items: stretch; }
@@ -267,7 +339,7 @@ body[data-view="files"] #roots-body { display: block; overflow: auto; }
   padding: 0 10px;
   background: var(--surface-3);
   border-bottom: 1px solid var(--line);
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 
 .pane-head .spacer { flex: 1; }
@@ -313,7 +385,7 @@ body[data-view="files"] #roots-body { display: block; overflow: auto; }
 
 .task-row[aria-current="true"] {
   background: var(--accent-soft);
-  border-left-color: var(--accent-line);
+  border-left-color: var(--taupe);
 }
 
 .task-row .title {
@@ -325,7 +397,7 @@ body[data-view="files"] #roots-body { display: block; overflow: auto; }
 }
 
 .task-row .sub {
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-family: var(--mono);
   font-size: 11.5px;
   display: flex;
@@ -333,7 +405,7 @@ body[data-view="files"] #roots-body { display: block; overflow: auto; }
   margin-top: 1px;
 }
 
-.task-row .sub .working { color: var(--accent); }
+.task-row .sub .working { color: var(--live); }
 
 .rail-actions {
   flex: none;
@@ -363,7 +435,7 @@ body[data-view="files"] #roots-body { display: block; overflow: auto; }
 }
 
 .btn.primary:hover:not(:disabled) { background: var(--accent); }
-.btn.primary:disabled { background: var(--surface-3); border-color: var(--line-firm); color: var(--ink-3); }
+.btn.primary:disabled { background: var(--surface-3); border-color: var(--line-firm); color: var(--ink-2); }
 .btn.wide { width: 100%; }
 .btn.danger { color: var(--fail); border-color: var(--line-firm); background: var(--surface); }
 .btn.danger:hover { border-color: var(--fail); background: var(--fail-soft); }
@@ -429,8 +501,14 @@ body[data-view="files"] #roots-body { display: block; overflow: auto; }
   display: block;
   height: 100%;
   width: 28%;
-  background: var(--accent-line);
+  background: var(--live);
   animation: sweep 1.4s linear infinite;
+}
+
+/* Reduced motion stops the sweep, so the bar has to say "working" standing
+ * still: it fills the track instead of travelling along it. */
+@media (prefers-reduced-motion: reduce) {
+  .activity i { width: 100%; opacity: 0.5; }
 }
 
 @keyframes sweep {
@@ -446,7 +524,7 @@ body[data-view="files"] #roots-body { display: block; overflow: auto; }
 .block { margin: 0 0 20px; }
 
 .block-label {
-  color: var(--ink-3);
+  color: var(--ink-2);
   margin-bottom: 5px;
   display: flex;
   align-items: baseline;
@@ -454,7 +532,7 @@ body[data-view="files"] #roots-body { display: block; overflow: auto; }
 }
 
 .request {
-  border-left: 2px solid var(--accent-line);
+  border-left: 2px solid var(--taupe);
   padding: 1px 0 1px 13px;
 }
 
@@ -468,7 +546,7 @@ body[data-view="files"] #roots-body { display: block; overflow: auto; }
 .prose.quiet { color: var(--ink-2); }
 .prose > :first-child { margin-top: 0; }
 .prose > :last-child { margin-bottom: 0; }
-.prose h1, .prose h2, .prose h3, .prose h4 { font-size: 15px; margin: 1.4em 0 0.4em; }
+.prose h1, .prose h2, .prose h3, .prose h4 { font-size: 15px; margin: 1.4em 0 0.4em; text-wrap: balance; }
 .prose h1 { font-size: 18px; }
 .prose h2 { font-size: 16px; }
 .prose p { margin: 0.65em 0; }
@@ -609,21 +687,21 @@ table.args pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-
 /* ------- the gate: where a human decides ------- */
 .gate {
   border: 1px solid var(--line-firm);
-  border-left: 3px solid var(--accent-line);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
-  padding: 14px 16px 16px;
+  padding: 16px;
   margin: 22px 0;
 }
 
 .gate > h3 { margin: 0 0 12px; font-size: 15px; color: var(--ink); font-weight: 600; }
-.gate .kind { color: var(--accent); display: block; margin-bottom: 4px; }
+.gate .kind { color: var(--ink-2); display: block; margin-bottom: 4px; }
 
+/* No panel inside the panel: the gate is already a box, and the tint under
+ * these rows only cost the results their contrast. A rule carries the split. */
 .gate .file {
-  border-radius: var(--radius);
-  padding: 8px 11px;
+  padding: 4px 0 12px;
   margin-bottom: 8px;
-  background: var(--surface-3);
+  border-bottom: 1px solid var(--line);
 }
 
 .gate .file .path { display: flex; align-items: center; gap: 9px; font-family: var(--mono); font-size: 12px; }
@@ -719,7 +797,7 @@ table.args pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-
   align-items: center;
   gap: 10px;
   padding: 7px 8px 8px 12px;
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: 12px;
 }
 
@@ -737,13 +815,13 @@ table.args pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-
   border-bottom: 1px solid var(--line);
   font-family: var(--mono);
   font-size: 11.5px;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 
 .crumbs button {
   background: none;
   border: none;
-  color: var(--accent);
+  color: var(--ink-2);
   cursor: pointer;
   padding: 1px 3px;
   font-family: inherit;
@@ -751,7 +829,7 @@ table.args pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-
   border-radius: 2px;
 }
 
-.crumbs button:hover { background: var(--accent-soft); }
+.crumbs button:hover { background: var(--accent-soft); color: var(--ink); }
 .crumbs .sep { color: var(--ink-3); }
 .crumbs .here { color: var(--ink); }
 
@@ -775,24 +853,25 @@ table.args pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-
 
 .root-row[aria-current="true"], .file-row[aria-current="true"] {
   background: var(--accent-soft);
-  border-left-color: var(--accent-line);
+  border-left-color: var(--taupe);
 }
+
+/* the wash lifts the floor under the row, so its quietest tone steps up */
+.file-row[aria-current="true"] .size { color: var(--ink-2); }
 
 .file-row .badge {
   flex: none;
   width: 32px;
   text-align: center;
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.06em;
+  font-family: var(--text);
+  font-size: 11px;
   color: var(--ink-3);
   border: 1px solid var(--line-firm);
   border-radius: 2px;
   padding: 1px 0;
-  text-transform: uppercase;
 }
 
-.file-row.dir .badge { color: var(--accent); border-color: var(--accent-line); }
+.file-row.dir .badge { color: var(--live); border-color: var(--taupe); }
 
 .file-row .name {
   flex: 1;
@@ -872,11 +951,11 @@ table.args pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-
 .preview-head .acts .danger:hover { border-color: var(--fail); background: var(--fail-soft); }
 
 .preview-body { flex: 1; overflow: auto; padding: 16px 20px 26px; min-height: 0; background: var(--surface); }
-.preview-body .prose, .preview-body .md { max-width: 82ch; }
+.preview-body .prose, .preview-body .md { max-width: 75ch; }
 .preview-body > .empty { padding: 0; }
 
 .img-wrap { padding: 14px; background: var(--surface-2); border-radius: var(--radius); display: flex; justify-content: center; }
-.img-wrap img { max-width: 100%; border: 1px solid var(--line); background: #fff; }
+.img-wrap img { max-width: 100%; border: 1px solid var(--line); background: var(--surface); }
 
 .data-table { border-collapse: collapse; font-family: var(--mono); font-size: 11.5px; width: 100%; }
 .data-table th, .data-table td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; white-space: nowrap; }
@@ -932,17 +1011,14 @@ table.args pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-
 .hl .k, .hl .kn, .hl .kc, .hl .kd, .hl .kp, .hl .kr, .hl .kt, .hl .ow { color: var(--ink); font-weight: 600; }
 .hl .s, .hl .s1, .hl .s2, .hl .sb, .hl .sc, .hl .sd, .hl .se, .hl .sh, .hl .si,
 .hl .sx, .hl .sr, .hl .ss, .hl .sa, .hl .dl { color: var(--pass); }
-.hl .m, .hl .mi, .hl .mf, .hl .mh, .hl .mo, .hl .il { color: #4a7596; }
-.hl .nf, .hl .nc, .hl .nd { color: #4a7596; font-weight: 600; }
+.hl .m, .hl .mi, .hl .mf, .hl .mh, .hl .mo, .hl .il { color: var(--hl-num); }
+.hl .nf, .hl .nc, .hl .nd { color: var(--hl-num); font-weight: 600; }
 .hl .nb, .hl .bp { color: var(--ink-2); }
 .hl .na { color: var(--warn); }
 .hl .err { color: inherit; border: none; background: none; }
 .hl .gd { color: var(--fail); }
 .hl .gi { color: var(--pass); }
 
-[data-theme="dark"] .hl .m, [data-theme="dark"] .hl .mi, [data-theme="dark"] .hl .mf,
-[data-theme="dark"] .hl .mh, [data-theme="dark"] .hl .mo, [data-theme="dark"] .hl .il,
-[data-theme="dark"] .hl .nf, [data-theme="dark"] .hl .nc, [data-theme="dark"] .hl .nd { color: #8fb6d4; }
 
 /* --------------------------------------------------------------- pieces -- */
 .empty { color: var(--ink-3); padding: 18px 2px; max-width: 54ch; }
@@ -951,10 +1027,8 @@ table.args pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-
 
 .chip {
   display: inline-block;
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-family: var(--text);
+  font-size: 11px;
   border: 1px solid var(--line-firm);
   border-radius: 2px;
   padding: 0 5px;
@@ -991,11 +1065,11 @@ table.args pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-
   padding: 6px 14px;
   border-radius: var(--radius);
   font-size: 13px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--shadow-lift);
   z-index: 10;
 }
 
-.toast.bad { background: var(--fail); border-color: var(--fail); color: #fff; }
+.toast.bad { background: var(--fail-solid); border-color: var(--fail-solid); color: var(--on-accent); }
 
 .preview-body.pad-0 { padding: 0; }
 
@@ -1022,7 +1096,7 @@ table.args pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-
 }
 
 .statusbar .field b { font-size: 12px; font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; }
-.statusbar .field span { color: var(--ink-3); }
+.statusbar .field span { color: var(--ink-2); }
 .statusbar .field.wide b { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; }
 .statusbar .spacer { flex: 1; }
 
@@ -1044,22 +1118,22 @@ table.args pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-
 .statusbar select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .statusbar select[data-chosen="true"] { color: var(--accent); }
 .statusbar .field:last-child { border-right: none; }
-.statusbar .field.live b { color: var(--accent); }
+.statusbar .field.live b { color: var(--live); }
 .statusbar .field.alert b { color: var(--warn); }
 
 /* -------------------------------------------------------------- dialogs -- */
 dialog {
-  border: 1px solid var(--line-firm);
+  border: none;
   border-radius: var(--radius);
   padding: 0;
   background: var(--surface);
   color: var(--ink);
-  max-width: 540px;
-  width: calc(100vw - 40px);
-  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.22);
+  max-width: min(540px, calc(100% - 40px));
+  width: 100%;
+  box-shadow: var(--shadow-float);
 }
 
-dialog::backdrop { background: rgba(14, 18, 22, 0.42); }
+dialog::backdrop { background: var(--backdrop); }
 
 dialog .d-head {
   padding: 9px 16px;

@@ -1,8 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="4" fill="#faf9f6"/>
-  <g fill="#d97757">
-    <circle cx="9" cy="9" r="3"/><circle cx="16" cy="9" r="3"/><circle cx="23" cy="9" r="3"/>
-    <circle cx="9" cy="16" r="3"/><circle cx="16" cy="16" r="3"/><circle cx="23" cy="16" r="3"/>
-    <circle cx="9" cy="23" r="3"/><circle cx="16" cy="23" r="3"/><circle cx="23" cy="23" r="3"/>
-  </g>
+<!-- Otto's robot mark, from the logo sheet. Cropped to the robot so it still
+     reads at 16px: the rings and the smile are what survive that size. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 -25 700 700">
+  <rect x="10" y="-25" width="700" height="700" rx="86" fill="#f1ece9"/>
+  <rect x="28" y="296" width="120" height="156" rx="34" fill="#a48a7b"/>
+  <rect x="572" y="296" width="120" height="156" rx="34" fill="#a48a7b"/>
+  <rect x="344" y="110" width="32" height="80" fill="#a48a7b"/>
+  <circle cx="360" cy="88" r="42" fill="#cb1319"/>
+  <rect x="70" y="164" width="580" height="440" rx="124" fill="#cb1319"/>
+  <circle cx="201" cy="340" r="62" fill="none" stroke="#ffffff" stroke-width="32"/>
+  <circle cx="519" cy="340" r="62" fill="none" stroke="#ffffff" stroke-width="32"/>
+  <path d="M285 264H435V296H413.5V416H381.5V296H338.5V416H306.5V296H285Z" fill="#ffffff"/>
+  <circle cx="212" cy="348" r="23" fill="#ffffff"/>
+  <circle cx="530" cy="348" r="23" fill="#ffffff"/>
+  <path d="M276 484Q360 548 444 484" fill="none" stroke="#ffffff" stroke-width="28" stroke-linecap="round"/>
 </svg>

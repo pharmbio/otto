@@ -4,13 +4,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Otto</title>
+<meta name="description" content="Otto turns a request for the lab into a validated process file for its robots.">
 <link rel="icon" id="favicon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body data-view="task">
 
 <header class="topbar">
-  <div class="mark">otto<span>lab agent</span></div>
+  <div class="mark">
+    <svg role="img" aria-label="Otto" viewBox="0 0 796 240" focusable="false">
+      <circle cx="120" cy="120" r="96" fill="none" stroke="currentColor" stroke-width="48"/>
+      <path d="M248 3H548V51H497V237H449V51H347V237H299V51H248Z" fill="currentColor"/>
+      <circle cx="676" cy="120" r="96" fill="none" stroke="currentColor" stroke-width="48"/>
+      <circle cx="138" cy="132" r="35" fill="var(--taupe)"/>
+      <circle cx="694" cy="132" r="35" fill="var(--taupe)"/>
+    </svg>
+    <span>lab agent</span>
+  </div>
   <nav class="tabs" aria-label="Views">
     <button data-goto="task" aria-current="page">Conversation</button>
     <button data-goto="files">All files</button>
@@ -54,7 +64,7 @@
     </div>
     <div class="composer">
       <div class="wrap">
-        <textarea id="composer" rows="2" placeholder="Describe what you want the lab to do, or ask a question."></textarea>
+        <textarea id="composer" rows="2" aria-label="What you want the lab to do" placeholder="Describe what you want the lab to do, or ask a question."></textarea>
         <div class="bar">
           <span id="composer-hint">Enter sends · Shift+Enter adds a line</span>
           <span class="spacer"></span>

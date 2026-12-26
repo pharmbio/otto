@@ -322,7 +322,33 @@ def validate(body: Validate) -> dict[str, Any]:
 # ---------------------------------------------------------------------------- #
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
-    return HTMLResponse((config.STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+    return HTMLResponse(
+        (config.STATIC_DIR / "index.html").read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
-app.mount("/static", StaticFiles(directory=str(config.STATIC_DIR)), name="static")
+class _Revalidated(StaticFiles):
+    """Static files the browser always asks about before reusing.
+
+    Starlette sends an ETag and a Last-Modified but no ``Cache-Control``, and
+    with no ``Cache-Control`` a browser may apply *heuristic* freshness: it is
+    allowed to serve a file from cache for a while without asking us at all.
+    The page is a set of ES modules that import each other, so a stale one
+    beside a fresh one is not an old page but a broken one — a cached
+    ``api.js`` from before a pull has no ``setReasoning`` while the new
+    ``app.js`` already calls it, and the status bar throws.
+
+    ``no-cache`` does not mean "do not store": the file stays in the cache and
+    the ETag still answers 304, so nothing is downloaded twice unless it
+    actually changed. It only removes the guessing, which is what a GUI
+    updated by ``git pull`` on a lab machine needs.
+    """
+
+    def file_response(self, *args: object, **kwargs: object) -> Response:
+        response = super().file_response(*args, **kwargs)  # type: ignore[arg-type]
+        response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
+
+app.mount("/static", _Revalidated(directory=str(config.STATIC_DIR)), name="static")
