@@ -44,6 +44,30 @@ def test_state_describes_this_installation(client):
     assert "api_key_set" in state
 
 
+def test_state_carries_the_reasoning_setting(client):
+    reasoning = client.get("/api/state").json()["reasoning"]
+    assert reasoning["options"][0] == "env"
+    assert reasoning["chosen"] is False
+
+
+def test_a_choice_in_the_interface_holds_until_it_is_given_back(client):
+    picked = client.post("/api/reasoning", json={"choice": "medium"}).json()
+    assert (picked["choice"], picked["chosen"], picked["thinking"]) == ("medium", True, True)
+    assert client.get("/api/state").json()["reasoning"]["choice"] == "medium"
+    # The model is built with the graph, so the cached one has to go.
+    assert agent_runner._app is None
+
+    back = client.post("/api/reasoning", json={"choice": "env"}).json()
+    assert back["chosen"] is False
+    assert back["choice"] == back["env_choice"]
+
+
+def test_a_choice_the_interface_cannot_offer_is_refused(client):
+    response = client.post("/api/reasoning", json={"choice": "high"})
+    assert response.status_code == 400
+    assert "reasoning choice" in response.json()["detail"]
+
+
 # ---------------------------------------------------------------------------- #
 # Files
 # ---------------------------------------------------------------------------- #

@@ -9,6 +9,7 @@ Shape of the API:
 
 ===========================================  ================================
 ``GET  /api/state``                          what this installation is
+``POST /api/reasoning``                      how hard the model thinks
 ``GET  /api/conversations``                  the run list
 ``POST /api/conversations``                  a new run id
 ``GET  /api/conversations/{id}``             a run, as events
@@ -74,7 +75,26 @@ def state() -> dict[str, Any]:
         "platform": platform,
         "port": config.port(),
         "busy_with": session.busy_with(),
+        "reasoning": agent_runner.reasoning_state(),
     }
+
+
+class ReasoningChoice(BaseModel):
+    choice: str
+
+
+@app.post("/api/reasoning")
+def reasoning(body: ReasoningChoice) -> dict[str, Any]:
+    """Pick how hard the model thinks. It holds from the next turn, for everyone.
+
+    One process, one model: this is not a per-conversation setting, and a turn
+    already running keeps the model it started with. The choice outranks ``.env``
+    until ``env`` is picked again or Otto restarts.
+    """
+    try:
+        return agent_runner.set_reasoning(body.choice)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------- #

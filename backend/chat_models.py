@@ -48,6 +48,13 @@ Reasoning, all optional and all in ``.env``
                              the whole computed body, for a model that refuses it
                              (Mistral-Large needs ``{}``, and no effort set).
 
+``.env`` is where the setting lives between runs; it is what Otto starts with. A front
+end may override it for the running process with ``choose_reasoning`` (the GUI's status
+bar, the TUI's ``/thinking``), and then the person at the keyboard wins over all four
+variables, the escape hatch included — they can see what they picked, and the file
+cannot answer back. ``choose_reasoning(None)`` hands the setting back to ``.env``, and
+so does a restart: nothing about a choice is written down.
+
 Two measurements on this service (vLLM 0.24 behind LiteLLM) decide the shape of
 ``reasoning_params``. ``enable_thinking: false`` in ``chat_template_kwargs`` beats a
 ``reasoning_effort`` sent beside it — the call then does not think at all — so a level
@@ -60,6 +67,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from dotenv import load_dotenv
@@ -156,16 +164,43 @@ def _int_env(name: str) -> Optional[int]:
     return value
 
 
-def reasoning_params() -> tuple[dict, Optional[str]]:
-    """``(extra_body, reasoning_effort)`` for one model, read from the environment.
+# What a front end may pick, in the order it should offer them. ``env`` is not a
+# setting but the absence of one: follow the file again.
+REASONING_CHOICES = ("env", "off", "on", "low", "medium", "xhigh")
 
-    The switches are listed in the module docstring. They are read here on every
-    build rather than frozen into constants at import, so that a notebook, a test
-    or a second model can change one with ``monkeypatch.setenv`` and see it.
+# Picked in the interface, for this process only; None means "as .env says".
+_chosen: Optional[str] = None
 
-    Returns:
-        The body to pass through to the serving stack (``{}`` for none), and the
-        ``reasoning_effort`` field, or ``None`` when no level is asked for.
+
+@dataclass(frozen=True)
+class Reasoning:
+    """How hard one model is asked to think, and who decided it."""
+
+    thinking: bool
+    effort: Optional[str] = None   # None while thinking: the model's own level
+    budget: Optional[int] = None   # tokens, from OPENLLM_THINKING_BUDGET
+    chosen: bool = False           # picked in the interface, not read from .env
+
+    @property
+    def choice(self) -> str:
+        """These settings as one of ``REASONING_CHOICES``: what an interface shows."""
+        if not self.thinking:
+            return "off"
+        return self.effort or "on"
+
+    def as_dict(self) -> dict[str, Any]:
+        """For a front end, which has no business importing this module."""
+        return {
+            "choice": self.choice,
+            "thinking": self.thinking,
+            "effort": self.effort,
+            "budget": self.budget,
+            "chosen": self.chosen,
+        }
+
+
+def reasoning_from_env() -> Reasoning:
+    """What ``.env`` asks for.
 
     Raises:
         RuntimeError: if a switch holds something the service cannot be asked.
@@ -187,26 +222,78 @@ def reasoning_params() -> tuple[dict, Optional[str]]:
     if not thinking:
         # Off is off: a level left behind in .env does not reach the wire, where
         # it would do nothing here and mean a 400 on a model that never took it.
-        effort = ""
+        return Reasoning(thinking=False)
+    return Reasoning(True, effort or None, _int_env("OPENLLM_THINKING_BUDGET"))
 
+
+def choose_reasoning(choice: Optional[str]) -> None:
+    """Set the reasoning for this process from a front end.
+
+    A setter, and nothing more: ask ``current_reasoning`` what now holds. Giving
+    the setting back to ``.env`` must not depend on ``.env`` being readable —
+    that is the state a person uses this to get *out* of.
+
+    Args:
+        choice: one of ``REASONING_CHOICES``. ``env`` or ``None`` gives the
+            setting back to ``.env``.
+
+    Raises:
+        ValueError: for a word that is not a choice. A front end offers a fixed
+            list, so this is a bug in the front end, not a misconfiguration.
+    """
+    global _chosen
+    word = (choice or "env").strip().lower()
+    if word not in REASONING_CHOICES:
+        raise ValueError(
+            f"{word!r} is not a reasoning choice: {', '.join(REASONING_CHOICES)}."
+        )
+    _chosen = None if word == "env" else word
+
+
+def current_reasoning() -> Reasoning:
+    """What the next model built will be asked to do: the choice, else ``.env``."""
+    if _chosen is None:
+        return reasoning_from_env()
+    if _chosen == "off":
+        return Reasoning(thinking=False, chosen=True)
+    effort = _chosen if _chosen in REASONING_EFFORTS else None
+    # The budget stays the file's business: it is a ceiling the lab sets once,
+    # not something anyone picks between two turns.
+    return Reasoning(True, effort, _int_env("OPENLLM_THINKING_BUDGET"), chosen=True)
+
+
+def reasoning_params() -> tuple[dict, Optional[str]]:
+    """``(extra_body, reasoning_effort)`` for one model, from ``current_reasoning``.
+
+    Read on every build rather than frozen into constants at import, so that a
+    choice, a notebook or a test is seen by the next model without a restart.
+
+    Returns:
+        The body to pass through to the serving stack (``{}`` for none), and the
+        ``reasoning_effort`` field, or ``None`` when no level is asked for.
+    """
+    settings = current_reasoning()
     body: dict[str, Any] = {}
-    if not thinking:
+    if not settings.thinking:
         # Said explicitly, because the default at the service is to think, and
         # this is the one line that stops it.
         body["chat_template_kwargs"] = {"enable_thinking": False}
     else:
         # With a level, the level decides and ``enable_thinking`` is left out:
         # sent together, the chat-template argument wins and nothing thinks.
-        if not effort:
+        if not settings.effort:
             body["chat_template_kwargs"] = {"enable_thinking": True}
-        budget = _int_env("OPENLLM_THINKING_BUDGET")
-        if budget:
-            body["thinking_token_budget"] = budget
+        if settings.budget:
+            body["thinking_token_budget"] = settings.budget
 
+    if settings.chosen:
+        # Someone picked this in the interface while watching: nothing in a file
+        # overrules that, not even the escape hatch.
+        return body, settings.effort
     # A model that refuses the computed body (Mistral-Large: "chat_template is not
     # supported for Mistral tokenizers") is served by setting OPENLLM_EXTRA_BODY={}.
     override = _json_env("OPENLLM_EXTRA_BODY")
-    return (override if override is not None else body), (effort or None)
+    return (override if override is not None else body), settings.effort
 
 
 # ---- builder ------------------------------------------------------------- #

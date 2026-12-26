@@ -38,6 +38,12 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 
+from backend.chat_models import (
+    REASONING_CHOICES,
+    choose_reasoning,
+    current_reasoning,
+    reasoning_from_env,
+)
 from core.agents.agent_system import create_app
 from core.agents.handoff import split_handoff
 from core.agents.message_kinds import NUDGE, PLATFORM, message_kind
@@ -139,10 +145,57 @@ def _get_app():
     """Build (once) and return the compiled graph backed by a SQLite checkpointer."""
     global _app, _app_checkpointer
     if _app is None:
-        # check_same_thread=False so the connection is usable across notebook cells.
-        _app_checkpointer = _saver(DB_PATH)
+        if _app_checkpointer is None:
+            # check_same_thread=False so the connection is usable across notebook cells.
+            _app_checkpointer = _saver(DB_PATH)
         _app = create_app(_app_checkpointer)
     return _app
+
+
+# --------------------------------------------------------------------------- #
+# Reasoning: what the front ends set, and what the next turn is built with
+# --------------------------------------------------------------------------- #
+# The model is built with the graph (``create_app`` -> ``build_chat_model``), so a
+# changed setting reaches the service only in a model built after it. Dropping the
+# cached graph is how that happens; the checkpointer is kept, because it owns the
+# one connection to the store (CLAUDE.md: one writer, and never a second WAL).
+# A turn already streaming holds its own reference and finishes as it started.
+#: What a front end is told when ``.env`` holds a switch the service would refuse.
+#: Nothing is in force then: the next model build raises the same error.
+UNREADABLE = {"choice": None, "thinking": None, "effort": None, "budget": None,
+              "chosen": False}
+
+
+def reasoning_state() -> dict[str, Any]:
+    """What the interfaces show: the setting in force, and what ``.env`` would say.
+
+    Never raises. A bad switch in ``.env`` already stops every model call; the
+    page that would let someone pick their way out of it must still render.
+    """
+    try:
+        from_file = reasoning_from_env().choice
+        trouble = None
+    except RuntimeError as exc:  # a switch in .env the service would refuse
+        from_file, trouble = None, str(exc)
+    try:
+        state = current_reasoning().as_dict()
+    except RuntimeError as exc:  # no choice made, and the file is the bad one
+        state = dict(UNREADABLE)
+        trouble = trouble or str(exc)
+    state.update(env_choice=from_file, env_error=trouble, options=list(REASONING_CHOICES))
+    return state
+
+
+def set_reasoning(choice: Optional[str]) -> dict[str, Any]:
+    """Pick the reasoning from a front end; it holds from the next turn on.
+
+    ``choice`` is one of ``REASONING_CHOICES``; ``env`` or ``None`` hands the
+    setting back to ``.env``. Raises ``ValueError`` for anything else.
+    """
+    global _app
+    choose_reasoning(choice)
+    _app = None
+    return reasoning_state()
 
 
 # --------------------------------------------------------------------------- #

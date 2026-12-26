@@ -20,7 +20,12 @@ from __future__ import annotations
 
 import pytest
 
-from backend.chat_models import build_chat_model, reasoning_params
+from backend.chat_models import (
+    build_chat_model,
+    choose_reasoning,
+    current_reasoning,
+    reasoning_params,
+)
 
 SWITCHES = (
     "OPENLLM_THINKING",
@@ -35,9 +40,19 @@ ON = {"chat_template_kwargs": {"enable_thinking": True}}
 
 @pytest.fixture
 def env(monkeypatch):
-    """A clean environment: ``.env`` is already loaded when this module imports."""
+    """A clean environment: ``.env`` is already loaded when this module imports.
+
+    The interface choice is process-wide, so it is cleared here too, and again
+    after the test — one left behind would decide the next test's answer.
+    """
     for name in SWITCHES:
         monkeypatch.delenv(name, raising=False)
+    choose_reasoning(None)
+    yield _set_switches(monkeypatch)
+    choose_reasoning(None)
+
+
+def _set_switches(monkeypatch):
 
     def set_switches(**values: str):
         for name, value in values.items():
@@ -45,6 +60,11 @@ def env(monkeypatch):
         return reasoning_params()
 
     return set_switches
+
+
+# ---------------------------------------------------------------------------- #
+# What .env asks for
+# ---------------------------------------------------------------------------- #
 
 
 def test_thinking_is_off_unless_asked(env) -> None:
@@ -124,3 +144,56 @@ def test_the_model_is_built_quiet_by_default(env, monkeypatch) -> None:
     model = build_chat_model()
     assert model.reasoning_effort is None
     assert model.extra_body == OFF
+
+
+# ---------------------------------------------------------------------------- #
+# What the person at the keyboard asks for
+# ---------------------------------------------------------------------------- #
+def test_a_choice_outranks_the_file(env) -> None:
+    env(OPENLLM_THINKING="off")
+    choose_reasoning("medium")
+    body, effort = reasoning_params()
+    assert (body, effort) == ({}, "medium")
+    assert current_reasoning().chosen is True
+
+
+def test_a_choice_of_off_outranks_a_file_that_thinks(env) -> None:
+    env(OPENLLM_THINKING="on", OPENLLM_REASONING_EFFORT="xhigh")
+    choose_reasoning("off")
+    assert reasoning_params() == (OFF, None)
+
+
+def test_env_hands_the_setting_back(env) -> None:
+    env(OPENLLM_THINKING="on")
+    choose_reasoning("low")
+    choose_reasoning("env")
+    assert current_reasoning().chosen is False
+    assert reasoning_params() == (ON, None)
+
+
+def test_a_choice_outranks_even_the_escape_hatch(env) -> None:
+    """Nothing in a file overrules the person who is watching the run."""
+    env(OPENLLM_THINKING="off", OPENLLM_EXTRA_BODY='{"chat_template_kwargs": {"x": 1}}')
+    choose_reasoning("xhigh")
+    assert reasoning_params() == ({}, "xhigh")
+
+
+def test_a_choice_still_respects_the_budget_in_the_file(env) -> None:
+    """A ceiling is the lab's business, not a thing to pick between two turns."""
+    env(OPENLLM_THINKING="off", OPENLLM_THINKING_BUDGET="500")
+    choose_reasoning("on")
+    body, _ = reasoning_params()
+    assert body == {"chat_template_kwargs": {"enable_thinking": True}, "thinking_token_budget": 500}
+
+
+def test_a_word_that_is_not_a_choice_is_refused(env) -> None:
+    with pytest.raises(ValueError, match="xhigh"):
+        choose_reasoning("high")
+
+
+def test_a_choice_survives_a_file_that_would_not_parse(env) -> None:
+    """A bad switch in .env stops the agent; a choice is a way back out of it."""
+    with pytest.raises(RuntimeError):
+        env(OPENLLM_REASONING_EFFORT="high")  # the switch is set; reading it raises
+    choose_reasoning("low")
+    assert reasoning_params() == ({}, "low")

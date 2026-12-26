@@ -100,7 +100,52 @@ function paintStatus() {
   if (state.app) {
     $("sb-model").textContent = state.app.model || "—";
     $("sb-platform").textContent = state.app.platform?.name || "—";
+    paintThinking();
   }
+}
+
+/* How hard the model thinks. The default is in .env and the lab sets it there;
+ * this is for the turn in front of you, and it wins while it is set. A level
+ * is a ceiling the model need not use, so the words say "on" and then how far
+ * it may go — not "fast" and "careful", which would promise more than it does. */
+const THINKING_WORDS = { off: "off", on: "on · default", low: "on · low",
+                         medium: "on · medium", xhigh: "on · xhigh" };
+
+function paintThinking() {
+  const reasoning = state.app?.reasoning;
+  const node = $("sb-thinking");
+  if (!reasoning) return;
+  const fromFile = reasoning.env_error
+    ? "from .env (unreadable)"
+    : `from .env (${THINKING_WORDS[reasoning.env_choice] || reasoning.env_choice})`;
+  // paintStatus runs on every event of a turn. Rebuilding the list each time
+  // would shut the menu in the hand of whoever just opened it, so the options
+  // are rebuilt only when they would read differently.
+  const shape = `${(reasoning.options || []).join(",")}|${fromFile}`;
+  if (node.dataset.shape !== shape) {
+    clear(node).append(...(reasoning.options || []).map((value) =>
+      el("option", { value }, value === "env" ? fromFile : THINKING_WORDS[value] || value)));
+    node.dataset.shape = shape;
+  }
+  node.value = reasoning.chosen ? reasoning.choice : "env";
+  node.dataset.chosen = String(Boolean(reasoning.chosen));
+  node.title = reasoning.env_error
+    || (reasoning.budget ? `At most ${reasoning.budget} thinking tokens a call `
+        + "(OPENLLM_THINKING_BUDGET). A choice here holds until Otto restarts."
+      : "The default is in .env; a choice here holds until Otto restarts.");
+}
+
+async function chooseThinking(choice) {
+  try {
+    state.app.reasoning = await api.setReasoning(choice);
+    const now = state.app.reasoning;
+    toast(now.chosen
+      ? `Thinking: ${THINKING_WORDS[now.choice] || now.choice} — from your next request.`
+      : `Thinking: back to what .env says (${THINKING_WORDS[now.choice] || now.choice}).`);
+  } catch (error) {
+    toast(error.message, "bad");
+  }
+  paintThinking();
 }
 
 function paintRunState() {
@@ -454,6 +499,17 @@ function showEmptyTask() {
 }
 
 /* ------------------------------------------------------------------ setup -- */
+function thinkingLine(reasoning) {
+  if (!reasoning) return "—";
+  // Nothing is in force: .env holds a switch the service would refuse, and the
+  // same error is waiting for the next model call. Say that, not "null".
+  if (!reasoning.choice) return `unreadable — ${reasoning.env_error}`;
+  const words = THINKING_WORDS[reasoning.choice] || reasoning.choice;
+  const where = reasoning.chosen ? "picked in the status bar" : "from .env";
+  const cap = reasoning.budget ? `, at most ${reasoning.budget} tokens a call` : "";
+  return `${words} — ${where}${cap}`;
+}
+
 function openSetup() {
   const info = state.app || {};
   const content = [
@@ -462,6 +518,7 @@ function openSetup() {
       el("dt", { text: "Model" }), el("dd", { text: info.model || "—" }),
       el("dt", { text: "API key" }), el("dd", { text: info.api_key_set
         ? "found in .env" : "missing — the agent cannot run" }),
+      el("dt", { text: "Thinking" }), el("dd", { text: thinkingLine(info.reasoning) }),
       el("dt", { text: "Lab platform" }), el("dd", { text: `${info.platform?.name || "—"} `
         + `${info.platform?.address || ""}`.trim() }),
       el("dt", { text: "Agent output" }), el("dd", { text: info.output_root || "—" }),
@@ -654,6 +711,7 @@ function wire() {
   });
 
   $("setup-btn").addEventListener("click", openSetup);
+  $("sb-thinking").addEventListener("change", (event) => chooseThinking(event.target.value));
   $("theme-btn").addEventListener("click", () => {
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = next;

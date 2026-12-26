@@ -50,8 +50,10 @@ from app.agent_runner import (
     get_history,
     list_conversations,
     new_conversation_id,
+    reasoning_state,
     rebuild_work_log,
     set_conversation_title,
+    set_reasoning,
     stream_events,
 )
 from core.tools.approvals import set_approval_handler
@@ -104,10 +106,33 @@ HELP_LINES = [
     ("/history", "re-print the full conversation"),
     ("/id", "show this conversation's id"),
     ("/worklog", "rebuild this conversation's work_log.ipynb from the database"),
+    ("/thinking", "how hard the model thinks: off | on | low | medium | xhigh | env"),
     ("/list", "browse & switch conversations (↑/↓, enter)"),
     ("/help", "show this help"),
     ("/exit", "quit Otto"),
 ]
+
+# How a setting reads in a sentence. The GUI says the same words in its status
+# bar: a level is a ceiling the model need not use, so neither of them promises
+# "careful" or "fast", only how far the thinking may go.
+THINKING_WORDS = {
+    "off": "off",
+    "on": "on, at the model's own level",
+    "low": "on, low",
+    "medium": "on, medium",
+    "xhigh": "on, xhigh",
+}
+
+
+def thinking_line(state: dict) -> str:
+    """One line describing the reasoning setting in force."""
+    if state["choice"] is None:  # .env holds something the service would refuse
+        return f"[warn]thinking[/] unreadable — {state['env_error']}"
+    words = THINKING_WORDS.get(state["choice"], state["choice"])
+    where = "picked here" if state["chosen"] else "as .env says"
+    cap = f", at most {state['budget']} tokens a call" if state.get("budget") else ""
+    return f"[key]thinking[/] {words} [muted]— {where}{cap}[/]"
+
 
 SLASH_HINT = (
     "[muted]Type your request.  [key]ctrl+o[/] expands tool output.  "
@@ -1179,10 +1204,35 @@ class OttoCLI:
                     else:
                         self.console.print(f"[ok]Work log rebuilt:[/] {path}")
                     continue
+                if command.split()[0] in ("/thinking", "/reasoning"):
+                    self._thinking(text.split(maxsplit=1)[1].strip() if " " in text else "")
+                    continue
                 self.console.print(f"[warn]Unknown command: {text}[/] (try /help)")
                 continue
 
             self.run_turn(conversation_id, text, echo=not self._input_echoed)
+
+    def _thinking(self, argument: str) -> None:
+        """Show how hard the model thinks, or pick it for the rest of this run.
+
+        ``.env`` holds the lab's default; a word here outranks it until Otto is
+        restarted. It reaches the service in the next turn's model, never in one
+        already running.
+        """
+        if not argument:
+            self.console.print(thinking_line(reasoning_state()))
+            self.console.print(
+                "[muted]/thinking off · on · low · medium · xhigh, "
+                "or env to follow .env again.[/]"
+            )
+            return
+        try:
+            state = set_reasoning(argument)
+        except ValueError as exc:
+            self.console.print(f"[warn]{exc}[/]")
+            return
+        self.console.print(thinking_line(state))
+        self.console.print("[muted]From your next request on.[/]")
 
     def _rename(self, conversation_id: str) -> None:
         new_title = self._ask("[brand]new title[/]").strip()

@@ -22,6 +22,7 @@ const json = (method, body) => ({
 
 export const api = {
   state: () => request("/api/state"),
+  setReasoning: (choice) => request("/api/reasoning", json("POST", { choice })),
 
   conversations: () => request("/api/conversations"),
   conversation: (id) => request(`/api/conversations/${encodeURIComponent(id)}`),

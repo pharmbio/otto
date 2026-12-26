@@ -1025,6 +1025,24 @@ table.args pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-
 .statusbar .field span { color: var(--ink-3); }
 .statusbar .field.wide b { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; }
 .statusbar .spacer { flex: 1; }
+
+/* The one control down here: it reads as a value like the rest of the bar, and
+ * turns into a control under the pointer. Blue while it is a choice of the
+ * person at the keyboard rather than what .env said. */
+.statusbar select {
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  color: var(--ink);
+  font-size: 12px;
+  padding: 1px 4px;
+  margin: 0 -4px;
+  cursor: pointer;
+}
+
+.statusbar select:hover { border-color: var(--line-firm); background: var(--surface); }
+.statusbar select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.statusbar select[data-chosen="true"] { color: var(--accent); }
 .statusbar .field:last-child { border-right: none; }
 .statusbar .field.live b { color: var(--accent); }
 .statusbar .field.alert b { color: var(--warn); }
