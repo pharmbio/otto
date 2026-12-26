@@ -31,6 +31,7 @@ long-lived connection is the event stream, which is one-way.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from typing import Any, Optional
@@ -339,10 +340,66 @@ def validate(body: Validate) -> dict[str, Any]:
 # ---------------------------------------------------------------------------- #
 # The page
 # ---------------------------------------------------------------------------- #
+#: The page's own files: everything that must move from one version to the
+#: next together. Pictures are not here — a stale favicon is an old icon, not
+#: a broken page.
+_VERSIONED = (".js", ".css")
+
+
+def _asset_stamp() -> str:
+    """One short hash over every file the page loads.
+
+    The stamp changes when any of them changes, and goes on all their URLs at
+    once, so a browser can never pair a cached file with a fresh one. Computed
+    per page load rather than at import, because the lab updates this GUI with
+    ``git pull`` beside a running server, and the files are a few tens of kB.
+    """
+    digest = hashlib.sha256()
+    for path in sorted(config.STATIC_DIR.glob("*")):
+        if path.is_file() and path.suffix in _VERSIONED:
+            digest.update(path.name.encode("utf-8"))
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
+def _stamped(html: str, stamp: str) -> str:
+    """``index.html`` with the stamp on every file it pulls in.
+
+    ``src``/``href`` is only half of it: ``app.js`` imports its siblings by
+    relative path, and those specifiers are written in the file, where no
+    header can reach them. An import map rewrites them for the loader, so the
+    whole module graph comes from one version or none of it does.
+    """
+    names = sorted(
+        path.name for path in config.STATIC_DIR.glob("*")
+        if path.is_file() and path.suffix in _VERSIONED
+    )
+    for name in names:
+        html = html.replace(f'"/static/{name}"', f'"/static/{name}?v={stamp}"')
+    imports = {f"/static/{name}": f"/static/{name}?v={stamp}"
+               for name in names if name.endswith(".js")}
+    # An import map must come before the first module is loaded, and the page
+    # loads exactly one: the entry script at the end of the body.
+    script = '<script type="importmap">%s</script>\n' % json.dumps(
+        {"imports": imports}, separators=(",", ":")
+    )
+    return html.replace('<script type="module"', script + '<script type="module"', 1)
+
+
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
+    """The page, naming one coherent set of files.
+
+    ``no-cache`` on the page itself is what makes the stamp work: the browser
+    asks about this document every time, so it always learns the version it
+    should be loading, and a reload is enough to leave a half-updated page
+    behind (a cached ``api.js`` with no ``setReasoning`` beside an ``app.js``
+    that calls it was exactly that, and it made the thinking selector in the
+    header snap back without saying why).
+    """
+    html = (config.STATIC_DIR / "index.html").read_text(encoding="utf-8")
     return HTMLResponse(
-        (config.STATIC_DIR / "index.html").read_text(encoding="utf-8"),
+        _stamped(html, _asset_stamp()),
         headers={"Cache-Control": "no-cache"},
     )
 
@@ -362,6 +419,11 @@ class _Revalidated(StaticFiles):
     the ETag still answers 304, so nothing is downloaded twice unless it
     actually changed. It only removes the guessing, which is what a GUI
     updated by ``git pull`` on a lab machine needs.
+
+    It is not enough on its own, which is what ``_asset_stamp`` is for: a file
+    already in the cache from before this header shipped is still reused on
+    the browser's own guess, and nothing we send later is consulted. The
+    stamped URL is a different URL, so there is nothing to reuse.
     """
 
     def file_response(self, *args: object, **kwargs: object) -> Response:

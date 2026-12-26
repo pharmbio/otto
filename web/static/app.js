@@ -139,7 +139,15 @@ async function chooseThinking(choice) {
       ? `Thinking: ${THINKING_WORDS[now.choice] || now.choice} — from your next request.`
       : `Thinking: back to what .env says (${THINKING_WORDS[now.choice] || now.choice}).`);
   } catch (error) {
-    toast(error.message, "bad");
+    /* The level did not change, so the menu goes back to the one really in
+     * force. On its own that reads as "nothing happened", which is how a page
+     * left half-updated by a cached module looked from the outside: the pick
+     * threw, the menu returned, and the level appeared stuck on .env. Say
+     * what still holds, and why it still holds. */
+    const held = state.app?.reasoning;
+    const words = held && (THINKING_WORDS[held.choice] || held.choice);
+    toast(`Thinking stays ${words ? `at ${words}` : "as it was"} — the change did not `
+      + `reach Otto: ${error.message}. Reload the page and try again.`, "bad");
   }
   paintThinking();
 }
