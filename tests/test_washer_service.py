@@ -502,6 +502,7 @@ def gui(monkeypatch):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setattr(sim_readout, "BASE_URL", f"http://127.0.0.1:{server.server_address[1]}")
     monkeypatch.setattr(sim_readout, "_NUMBERS", {})
+    monkeypatch.setattr(sim_readout, "_READOUTS", {})
     try:
         yield _GuiStub
     finally:
@@ -538,30 +539,31 @@ def test_a_number_already_known_is_not_asked_for_again(gui):
 def test_the_coverage_curve_is_reported_wash_by_wash(service, gui):
     gui.figures.update(gantt=_gantt("run1", 3), coverage=_coverage(3), summary=_summary(3))
     detail = _followed(service, gui)
-    assert "wash 0: 100.0 %, wash 1: 97.6 %, wash 2: 95.3 %, wash 3: 92.8 %" in detail
-    assert "2.44 % per wash, over washes 0 to 3" in detail
-    assert "1.5 per wash on average" in detail
+    assert "coverage — wash 0: 100.0 %, wash 1: 97.6 %, wash 2: 95.3 %, wash 3: 92.8 %" in detail
+    assert "loss — 2.44 %/wash compounding, over washes 0\u21923" in detail
+    assert "wells not emptied — 1.5/wash" in detail
 
 
 def test_the_numbers_are_never_reported_without_saying_where_they_came_from(service, gui):
-    """A model's coverage and a plate's coverage are the same shape; only this sentence parts them."""
+    """A model's coverage and a plate's coverage are the same shape; only this word parts them."""
     gui.figures.update(gantt=_gantt("run1", 3), coverage=_coverage(3), summary=_summary(3))
-    detail = _followed(service, gui)
-    assert "simulated cage2" in detail and "wash model" in detail
-    assert "read off its GUI (run 3)" in detail
+    assert "Simulated readout, GUI run 3:" in _followed(service, gui)
 
 
 def test_a_crossed_out_wash_is_reported_with_its_count(service, gui):
     gui.figures.update(gantt=_gantt("run1", 3), coverage=_coverage(3, crossed=[(2, 41)]),
                        summary=_summary(3))
-    assert "wash 2: 41" in _followed(service, gui)
+    assert "wells not emptied — 1.5/wash; over 10 at wash 2: 41" in _followed(service, gui)
 
 
-def test_the_missing_per_wash_counts_are_declared_missing(service, gui):
-    """The GUI draws a count only for the washes it crosses out; the rest cannot be had."""
+def test_the_readout_is_figures_and_nothing_else(service, gui):
+    """It is read to pick the next program. Four lines, no line about what is absent."""
     gui.figures.update(gantt=_gantt("run1", 3), coverage=_coverage(3), summary=_summary(3))
     detail = _followed(service, gui)
-    assert "not available here" in detail and f"{sim_readout.MARKED_ABOVE} wells" in detail
+    assert len(detail.splitlines()) == 4, detail
+    for filler in ("not available", "no images", "takes none", "crossed out, so none",
+                   "rather than a measurement"):
+        assert filler not in detail, f"the readout still explains itself: {filler!r}"
 
 
 def test_a_run_the_chart_never_showed_goes_to_the_human(service, gui):
@@ -572,6 +574,7 @@ def test_a_run_the_chart_never_showed_goes_to_the_human(service, gui):
 
 def test_a_gui_that_is_not_there_degrades_to_the_human(service, monkeypatch, closed_port):
     monkeypatch.setattr(sim_readout, "_NUMBERS", {})
+    monkeypatch.setattr(sim_readout, "_READOUTS", {})
     monkeypatch.setattr(sim_readout, "BASE_URL", f"http://127.0.0.1:{closed_port}")
     service.runs["run1"] = finished()
     (result,) = washer_service.poll([{"label": "a.prog", "id": "run1"}])
@@ -606,10 +609,60 @@ def test_the_guard_still_covers_the_service_itself(gui):
     assert washer_service.address() in washer_service.addresses()
 
 
-def test_a_reported_run_is_forgotten(service, gui):
+def test_every_run_of_a_batch_keeps_its_readout_however_they_finish(service, gui):
+    """`_follow` polls all refs together and reports only the last poll's results.
+
+    A run that finishes early therefore has `_result` called on it again on every later poll.
+    If the first of those drops what it learned, the run is unmapped by the time the batch is
+    reported - and it is off the execution chart by then, so nothing can map it again.
+    """
+    gui.figures.update(
+        gantt={"data": [dict(_gantt("fast", 1)["data"][0]), dict(_gantt("slow", 2)["data"][0])]},
+        coverage={"data": _coverage(1)["data"] + _coverage(2)["data"]},
+        summary={"data": _summary(1)["data"] + _summary(2)["data"]},
+    )
+    refs = [{"label": "fast.prog", "id": "fast"}, {"label": "slow.prog", "id": "slow"}]
+    service.runs["fast"] = {"run_id": "fast", "status": "running", "request": PAYLOAD,
+                            "submitted_at": "2026-12-26T15:00:00Z"}
+    service.runs["slow"] = dict(service.runs["fast"], run_id="slow")
+
+    washer_service.poll(refs)                      # both running: numbers learned
+    # fast finishes, and the chart drops it ~2 s later: it can never be mapped again
+    service.runs["fast"] = finished("fast")
+    gui.figures["gantt"] = _gantt("slow", 2)
+    washer_service.poll(refs)                      # fast done, slow still going
+    service.runs["slow"] = finished("slow")
+    gui.figures["gantt"] = {"data": []}
+    results = washer_service.poll(refs)            # the poll whose results get reported
+
+    for result in results:
+        assert "Simulated readout" in result["detail"], (
+            f"{result['label']} lost its readout: {result['detail'][:90]}")
+
+
+def test_a_run_is_read_off_the_gui_once_and_then_kept(service, gui):
+    """Every later poll of the batch re-reports it; none of them should go back to the page."""
     gui.figures.update(gantt=_gantt("run1", 3), coverage=_coverage(3), summary=_summary(3))
-    _followed(service, gui)
-    assert "run1" not in sim_readout._NUMBERS
+    first = _followed(service, gui)
+    gui.figures.update(gantt={"data": []}, coverage={"data": []}, summary={"data": []})
+    (again,) = washer_service.poll([{"label": "a.prog", "id": "run1"}])
+    assert again["detail"] == first
+
+
+def test_the_loss_is_labelled_as_a_rate_and_not_a_difference(service, gui):
+    """Unlabelled, it was read as the mean of the percentage-point drops and called wrong."""
+    gui.figures.update(gantt=_gantt("run1", 3), coverage=_coverage(3), summary=_summary(3))
+    assert "compounding" in _followed(service, gui)
+
+
+def test_the_reported_loss_reproduces_the_measured_coverage():
+    """The rate has to be the one that gets from the first coverage to the last."""
+    first, last, washes = 100.0, 92.0, 3
+    rate = ws.loss_per_wash([(0, first), (washes, last)])
+    assert first * (1 - rate / 100) ** washes == pytest.approx(last, abs=1e-9)
+    # the arithmetic mean of the percentage-point drops does not
+    points = (first - last) / washes
+    assert first * (1 - points / 100) ** washes != pytest.approx(last, abs=1e-3)
 
 
 def test_loss_per_wash_is_the_definition_the_guis_own_plot_uses():

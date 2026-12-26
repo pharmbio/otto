@@ -440,7 +440,6 @@ def _result(client: WasherReadClient, run_id: str) -> str:
     except WasherError as exc:
         return f"finished, but the result could not be read ({exc})"
     parts = [part for part in (_images(result.get("images")), _from_the_gui(run_id)) if part]
-    sim_readout.forget(run_id)
     if not parts:
         return (
             "finished, and the result carries no images, so there is nothing here to measure "
@@ -459,42 +458,46 @@ def _images(images: Any) -> str:
 
 
 def _from_the_gui(run_id: str) -> str:
-    """What the simulation drew for this run, said plainly as coming from there.
+    """What the simulation drew for this run: the figures, and little else.
 
-    The service answers a simulated run with no images, because the simulated cage2 takes none;
-    the numbers its wash model produced go to its GUI and nowhere else, so that is where these
-    come from (``sim_readout``). They are reported under that origin in every case and never
-    bare: a coverage a model computed and a coverage read off a plate are the same shape, and
-    the sentence saying which is which is the only thing that parts them.
+    This is read to choose the next program, so it is the numbers and a heading. The heading
+    keeps one word of provenance — these are a wash model's output, and a simulated coverage
+    and a real one are the same shape, so with the word gone nothing downstream could tell
+    them apart. What the platform is and why it has no pictures the agent already knows from
+    its skill; repeating it on every run buries the figures.
 
-    Nothing here is filled in. The GUI draws no per-wash empty count except for the washes it
-    crosses out, so what is reported is the mean and those crosses, and the rest is left unsaid.
+    No line says what is absent. A mean of the empty checks is exact — the counts are whole
+    wells, so a mean of 0 is every wash at 0 — and the washes the GUI singles out are listed
+    only when there are any.
+
+    ``compounding`` is the one word here that is not a figure, and it is there because a run
+    without it was misread: the agent averaged the percentage-*point* drops between coverage
+    checks (2.9, 2.8, 2.3 -> 2.67) and reported the rate as wrong, where the per-wash
+    *relative* losses are 2.90, 2.88, 2.44 and compound to exactly the coverage measured.
+    Each wash acts on what the one before it left, so the rate is a ratio, not a difference.
     """
     found = sim_readout.readout(run_id)
     if not found:
         return ""
     coverage = found.get("coverage") or []
-    lines = [f"No images: this is the simulated cage2, which takes none. The numbers below are "
-             f"its own, read off its GUI (run {found['run_number']}), and are a wash model's "
-             f"output rather than a measurement of a real plate:"]
+    crossed = found.get("crossed_out") or []
+    lines = [f"Simulated readout, GUI run {found['run_number']}:"]
     if coverage:
         shown = ", ".join(f"wash {wash:g}: {value:.1f} %" for wash, value in coverage)
-        lines.append(f"  cell coverage — {shown}")
+        lines.append(f"  coverage — {shown}")
         loss = loss_per_wash(coverage)
         if loss is not None:
-            lines.append(f"  mean coverage loss — {loss:.2f} % per wash, over washes "
-                         f"{coverage[0][0]:g} to {coverage[-1][0]:g}")
-    if "mean_non_empty" in found:
-        lines.append(f"  wells a wash did not empty — {found['mean_non_empty']:.1f} per wash on average")
-    crossed = found.get("crossed_out") or []
-    if crossed:
-        shown = ", ".join(f"wash {wash:g}: {wells:g}" for wash, wells in crossed)
-        lines.append(f"  washes the GUI crossed out, over {sim_readout.MARKED_ABOVE} wells left "
-                     f"full — {shown}")
-    elif coverage:
-        lines.append(f"  no wash was crossed out, so none left more than "
-                     f"{sim_readout.MARKED_ABOVE} wells full. The GUI draws no count for the "
-                     f"rest, so the per-wash numbers are not available here.")
+            lines.append(f"  loss — {loss:.2f} %/wash compounding, over washes "
+                         f"{coverage[0][0]:g}→{coverage[-1][0]:g}")
+    if "mean_non_empty" in found or crossed:
+        parts = []
+        if "mean_non_empty" in found:
+            parts.append(f"{found['mean_non_empty']:.1f}/wash")
+        if crossed:
+            parts.append("over %d at %s" % (
+                sim_readout.MARKED_ABOVE,
+                ", ".join(f"wash {wash:g}: {wells:g}" for wash, wells in crossed)))
+        lines.append("  wells not emptied — " + "; ".join(parts))
     return "\n".join(lines)
 
 

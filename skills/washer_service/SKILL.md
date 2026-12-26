@@ -52,8 +52,11 @@ the end of the run, not from a call you make. Otto reads it off the simulation's
 is the only place those numbers exist (`core/platform/sim_readout.py`), and hands you:
 
 - **cell coverage** per wash, in percent of the coverage before the first wash;
-- **mean coverage loss per wash**, the compounding rate across the whole run — the number to
-  compare two programs on;
+- **mean coverage loss per wash**, labelled `compounding`. It is a *ratio*, not a difference:
+  each wash acts on what the one before it left, so `coverage_first × (1 − rate)^n_washes`
+  gives `coverage_last`. Do not check it against the arithmetic mean of the percentage-point
+  drops between checks — those are not per-wash losses and will not agree. This is the number
+  to compare two programs on;
 - **mean wells a wash did not empty**, and the individual washes that left more than 10
   full. The per-wash counts below that threshold are **not available** — the GUI draws no
   marker for them. Do not report them as zero.

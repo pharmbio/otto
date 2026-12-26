@@ -176,9 +176,18 @@ def learn_run_numbers(run_ids: Iterable[str]) -> None:
                     _NUMBERS[run_id] = int(number.group(1))
 
 
-def forget(run_id: str) -> None:
-    """Drop a run once it has been reported; nothing asks about it again."""
-    _NUMBERS.pop(str(run_id), None)
+#: Readouts already taken, by run id. A run is read from the GUI once and then kept, for
+#: correctness before economy: ``lab_platform`` polls the whole batch until its slowest run
+#: ends and reports only that last pass, so a run that finished early is asked about again on
+#: every poll in between. Its curve is complete and unchanging by then — and it is off the
+#: execution chart, so anything dropped here could not be found a second time.
+_READOUTS: dict[str, dict] = {}
+
+
+def clear() -> None:
+    """Forget every run. For tests; a run's entry is two numbers and costs nothing to keep."""
+    _NUMBERS.clear()
+    _READOUTS.clear()
 
 
 # ---------------------------------------------------------------------------- #
@@ -190,7 +199,10 @@ def readout(run_id: str) -> Optional[dict]:
     ``{"run_number", "coverage": [(wash, percent)], "mean_non_empty", "crossed_out": [(wash,
     wells)]}``. Keys whose numbers the GUI does not draw are absent rather than zero.
     """
-    number = _NUMBERS.get(str(run_id))
+    run_id = str(run_id)
+    if run_id in _READOUTS:
+        return _READOUTS[run_id]
+    number = _NUMBERS.get(run_id)
     if number is None:
         return None
     coverage_traces, summary_traces = _coverage_traces()
@@ -217,7 +229,10 @@ def readout(run_id: str) -> Optional[dict]:
         if values and "non-empty" in str(trace.get("hovertemplate") or ""):
             found["mean_non_empty"] = values[0]
 
-    return found if len(found) > 1 else None
+    if len(found) == 1:  # the number, and nothing the GUI could tell us about it
+        return None
+    _READOUTS[run_id] = found
+    return found
 
 
 def _pairs(xs: Any, ys: Any) -> list[tuple[float, float]]:
