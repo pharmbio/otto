@@ -110,10 +110,3 @@ export function promptDialog({ title, label, value = "", confirm = "Save" }) {
     input.select();
   });
 }
-
-/** A panel of facts (Setup): no form, nothing to submit. */
-export function infoDialog(title, content) {
-  const close = () => dialog().close();
-  openDialog(title, el("div", { class: "drawer" }, content),
-             [el("button", { class: "btn", text: "Close", onclick: close })]);
-}

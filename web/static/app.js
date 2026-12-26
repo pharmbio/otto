@@ -16,7 +16,7 @@
  * or from an event, and a reload rebuilds it from the server. */
 
 import { api } from "./api.js";
-import { el, clear, bytes, when, toast, confirmDialog, promptDialog, infoDialog } from "./dom.js";
+import { el, clear, when, toast, confirmDialog, promptDialog } from "./dom.js";
 import { Stream } from "./stream.js";
 import * as filesUI from "./files.js";
 import { wirePanes } from "./panes.js";
@@ -33,7 +33,6 @@ const state = {
   runState: "idle",
   gate: null,
   busyWith: null,
-  alwaysAllow: [],
   scope: { root: "outputs", rel: "" },
   files: { root: "outputs", path: "", current: null },
   expandAll: false,
@@ -109,11 +108,12 @@ function paintThinking() {
   const reasoning = state.app?.reasoning;
   const node = $("hdr-thinking");
   if (!reasoning) return;
-  // A select is as wide as its widest option, and this one sits in the header
-  // beside two buttons, so the longest label is kept short on purpose.
+  // The menu sits behind a "Reasoning effort:" label, so an option that began
+  // ".env:" would read as a colon inside a colon. The file is named after the
+  // level instead: what it is, then where it came from.
   const fromFile = reasoning.env_error
-    ? ".env unreadable"
-    : `.env: ${THINKING_WORDS[reasoning.env_choice] || reasoning.env_choice}`;
+    ? "unreadable (.env)"
+    : `${THINKING_WORDS[reasoning.env_choice] || reasoning.env_choice} (.env)`;
   // paintEngine runs on every event of a turn. Rebuilding the list each time
   // would shut the menu in the hand of whoever just opened it, so the options
   // are rebuilt only when they would read differently.
@@ -308,7 +308,6 @@ function connect(id) {
       state.lastSeq = event.seq || 0;
       state.runState = event.state;
       state.gate = event.gate;
-      state.alwaysAllow = event.always_allow || [];
       state.steps = (event.events || []).filter((item) => item.type === "tool_call").length;
       stream.reset();
       stream.setExpandAll(state.expandAll);
@@ -547,48 +546,6 @@ function showEmptyTask() {
   ]));
 }
 
-/* ------------------------------------------------------------------ setup -- */
-function thinkingLine(reasoning) {
-  if (!reasoning) return "—";
-  // Nothing is in force: .env holds a switch the service would refuse, and the
-  // same error is waiting for the next model call. Say that, not "null".
-  if (!reasoning.choice) return `unreadable — ${reasoning.env_error}`;
-  const words = THINKING_WORDS[reasoning.choice] || reasoning.choice;
-  const where = reasoning.chosen ? "picked in the status bar" : "from .env";
-  const cap = reasoning.budget ? `, at most ${reasoning.budget} tokens a call` : "";
-  return `${words} — ${where}${cap}`;
-}
-
-function openSetup() {
-  const info = state.app || {};
-  const content = [
-    el("h3", { text: "This installation" }),
-    el("dl", {}, [
-      el("dt", { text: "Model" }), el("dd", { text: info.model || "—" }),
-      el("dt", { text: "API key" }), el("dd", { text: info.api_key_set
-        ? "found in .env" : "missing — the agent cannot run" }),
-      el("dt", { text: "Thinking" }), el("dd", { text: thinkingLine(info.reasoning) }),
-      el("dt", { text: "Lab platform" }), el("dd", { text: `${info.platform?.name || "—"} `
-        + `${info.platform?.address || ""}`.trim() }),
-      el("dt", { text: "Agent output" }), el("dd", { text: info.output_root || "—" }),
-      el("dt", { text: "Port" }), el("dd", { text: `${info.port} — set OTTO_WEB_PORT to move it` }),
-    ]),
-    el("h3", { text: "Tools you stopped being asked about" }),
-    state.alwaysAllow.length
-      ? el("dl", {}, state.alwaysAllow.flatMap((tool) => [
-          el("dt", { text: tool }), el("dd", { text: "runs without asking in this task" })]))
-      : el("p", { text: "None. Every tool call still asks." }),
-    el("h3", { text: "Keys" }),
-    el("dl", {}, [
-      el("dt", {}, el("kbd", { text: "Enter" })), el("dd", { text: "send the request" }),
-      el("dt", {}, el("kbd", { text: "Shift+Enter" })), el("dd", { text: "new line" }),
-      el("dt", {}, el("kbd", { text: "Ctrl+O" })), el("dd", { text: "show or hide every step's output" }),
-      el("dt", {}, el("kbd", { text: "Esc" })), el("dd", { text: "close a dialog" }),
-    ]),
-  ];
-  infoDialog("Setup", content);
-}
-
 /* ------------------------------------------------------------------ wiring */
 async function route() {
   const target = parseHash();
@@ -676,7 +633,6 @@ function wire() {
     event.target.value = "";
   });
 
-  $("setup-btn").addEventListener("click", openSetup);
   $("hdr-thinking").addEventListener("change", (event) => chooseThinking(event.target.value));
   $("theme-btn").addEventListener("click", () => {
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";

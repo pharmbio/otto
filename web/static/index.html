@@ -24,14 +24,22 @@
   <div class="spacer"></div>
   <div class="meta" id="topmeta"></div>
   <!-- What is answering, and how hard it is thinking: the two facts about the
-       machine that change what comes back. -->
+       machine that change what comes back, each said with its name, because a
+       bare model id and a bare level leave you to work out which is which. The
+       second is a <label> around its control, so the words name it to a screen
+       reader as well as to the eye. -->
   <div class="engine">
-    <span class="model" id="hdr-model"></span>
-    <select id="hdr-thinking" aria-label="How hard the model thinks"
-            title="How hard the model thinks. The default is in .env; a choice here holds until Otto restarts."></select>
+    <span class="engine-fact">
+      <span class="engine-label">Model:</span>
+      <span class="model" id="hdr-model"></span>
+    </span>
+    <label class="engine-fact">
+      <span class="engine-label">Reasoning effort:</span>
+      <select id="hdr-thinking"
+              title="How hard the model thinks. The default is in .env; a choice here holds until Otto restarts."></select>
+    </label>
   </div>
   <button class="icon-btn" id="theme-btn" title="Light or dark">Dark</button>
-  <button class="icon-btn" id="setup-btn">Setup</button>
 </header>
 
 <main class="workbench">

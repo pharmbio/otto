@@ -190,7 +190,7 @@ a { color: var(--accent); }
 
 /* the one small-label style, used by every panel title and field caption */
 .cap, .pane-head, .block-label, .step-detail .cap, .nb-cell > .cap,
-.gate .kind, .empty strong, .drawer h3, .lint h4 {
+.gate .kind, .empty strong, .lint h4 {
   font-family: var(--text);
   font-size: 11.5px;
   letter-spacing: 0;
@@ -234,16 +234,37 @@ a { color: var(--accent); }
 /* What is answering, and how hard it thinks. Two facts, not a readout: the
  * model name is something you check, the level is something you set, and they
  * sit together because the second is only meaningful about the first. A rule
- * to their left separates them from the task's own chips without a box. */
+ * to their left separates them from the task's own chips without a box.
+ *
+ * Each wears its name. Unlabelled, the pair read as two settings of the same
+ * unnamed thing, and the level in particular ("on · medium") says nothing
+ * about what is on. The gap inside a fact is small and the gap between them
+ * is wide, so the label belongs to the value beside it and not to the one
+ * before it. */
 .engine {
   display: none;            /* until /api/state says what is answering */
   align-items: center;
-  gap: 8px;
+  gap: 16px;
   align-self: center;
   padding: 0 12px;
   margin-right: 4px;
   border-left: 1px solid var(--line);
 }
+
+.engine-fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* A label, in the body face and sentence case, like every other label here. */
+.engine-label {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+label.engine-fact { cursor: pointer; }
 
 .engine[data-ready] {
   display: flex;
@@ -262,12 +283,16 @@ a { color: var(--accent); }
 /* Quiet until you reach for it, and accented while the level is yours rather
  * than what .env said: the one verdict the header carries. */
 .engine select {
-  /* A select is laid out to its widest option, which would leave the chosen
-   * value stranded far from the chevron; the cap closes that gap, and the
-   * native menu still shows every label in full. */
-  max-width: 17ch;
+  /* A select is laid out to its widest option, so whatever is chosen leaves a
+   * gap somewhere; the only question is where. Before the label existed the
+   * value was pushed right, against the chevron. Now the label is what the
+   * value has to stay next to — "Reasoning effort:" and then a hand's width of
+   * nothing reads as two separate things — so the text sits left, under its
+   * label, and the chevron keeps the right edge, which is where a select puts
+   * it anyway. The cap is a guard against a label nobody measured, not a
+   * working limit: at 17ch it clipped "on · medium (.env)" to "on · medi…". */
+  max-width: 24ch;
   text-overflow: ellipsis;
-  text-align-last: right;   /* the value sits against the chevron, not far from it */
   background: none;
   border: 1px solid transparent;
   border-radius: var(--radius);
@@ -1211,7 +1236,6 @@ dialog .d-head {
 }
 
 dialog .d-body { padding: 14px 16px; max-height: 64vh; overflow: auto; font-size: 13px; }
-dialog .d-body .drawer { padding: 0; }
 dialog .d-body p { margin: 0 0 9px; }
 
 dialog .d-foot {
@@ -1235,14 +1259,6 @@ dialog input[type="text"], dialog textarea {
 dialog input[type="file"] { font-size: 13px; }
 
 /* the Setup panel */
-.drawer { padding: 14px 16px; }
-.drawer h3 { color: var(--ink-3); margin: 0 0 7px; }
-.drawer h3 + dl { margin-top: 0; }
-.drawer dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; margin: 0 0 16px; font-size: 13px; }
-.drawer dt { color: var(--ink-3); }
-.drawer dd { margin: 0; font-family: var(--mono); font-size: 12px; word-break: break-all; }
-.drawer dd.ok { color: var(--pass); }
-.drawer dd.bad { color: var(--fail); }
 
 /* ------------------------------------------------------------ narrower -- */
 @media (max-width: 1180px) {
