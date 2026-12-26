@@ -17,22 +17,50 @@ the endpoint speaks — there is no OpenAI account behind Otto any more and no
   ``persistence/agent_checkpoints.sqlite`` and still hold list content with
   ``reasoning`` blocks; ``handoff.py`` and ``context.py`` already read either shape,
   so do not simplify them on the grounds that nothing produces blocks any more.
-* **No server-side reasoning.** Thinking is turned off instead, in
-  ``OPENLLM_EXTRA_BODY``: left on, Qwen3's ``<think>`` block arrives as ordinary
-  content and lands in the transcript, in the work log, and in front of the exit
-  line that ``handoff.handoff_marker`` reads off the last line of a final message.
+* **Reasoning is a request parameter, not a model id.** Qwen3's thinking is *on*
+  at the service unless a request says otherwise, and the server parses it out of
+  the answer: it arrives in ``reasoning_content``, which langchain-openai discards
+  (it keeps only official OpenAI fields). So no ``<think>`` block reaches the
+  transcript, the work log, or the exit line that ``handoff.handoff_marker`` reads
+  off the last line of a final message. What thinking does reach is the bill and
+  the wait, and nothing can be shown of it to anyone — hence off by default.
 
 The key is the one thing that cannot be written down here, so it is the only thing
-``.env`` carries. The base URL, the model id and the temperature are constants below
-rather than ``os.environ.get`` with a default, because a default that ``.env`` also
-sets is two sources of truth and the file silently wins. ``OPENLLM_EXTRA_BODY`` stays
-environment-readable: it is the escape hatch for a model that rejects the default.
+``.env`` must carry. The base URL, the model id and the temperature are constants
+below rather than ``os.environ.get`` with a default, because a default that ``.env``
+also sets is two sources of truth and the file silently wins. The reasoning switches
+are the deliberate exception: they are what an operator flips between runs, they hold
+no secret, and ``reasoning_params`` is the one place that reads them.
+
+Reasoning, all optional and all in ``.env``
+-------------------------------------------
+``OPENLLM_THINKING``         ``on`` / ``off``. Default ``off``.
+``OPENLLM_REASONING_EFFORT`` ``low`` / ``medium`` / ``xhigh`` / ``none``, sent as the
+                             Chat Completions ``reasoning_effort`` field, and only
+                             while thinking is on. **Not** ``high``: this service
+                             answers 400, "Unexpected reasoning effort high.
+                             Supported types are xhigh (default), medium, and low" —
+                             and ``high`` is exactly what the OpenAI value set, and
+                             langchain-openai's own docstring, invite you to type.
+``OPENLLM_THINKING_BUDGET``  whole tokens; caps the thinking of one call (vLLM's
+                             ``thinking_token_budget``). Only while thinking is on.
+``OPENLLM_EXTRA_BODY``       the raw escape hatch, as before: valid JSON here replaces
+                             the whole computed body, for a model that refuses it
+                             (Mistral-Large needs ``{}``, and no effort set).
+
+Two measurements on this service (vLLM 0.24 behind LiteLLM) decide the shape of
+``reasoning_params``. ``enable_thinking: false`` in ``chat_template_kwargs`` beats a
+``reasoning_effort`` sent beside it — the call then does not think at all — so a level
+goes *without* ``enable_thinking`` and lets the server infer it. And a level is a
+ceiling the model need not reach, not a floor: ``xhigh`` ran shorter than ``low`` on
+an easy question and spent 3.5k thinking tokens on a hard one.
 """
 
 from __future__ import annotations
 
 import json
 import os
+from typing import Any, Optional
 
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
@@ -75,25 +103,110 @@ OPENLLM_TEMPERATURE = 1.0
 OPENLLM_MAX_RETRIES = 6
 
 
-def _json_env(name: str, default: dict) -> dict:
-    """A dict-valued environment variable, falling back to ``default`` if unusable."""
+# ---- reasoning ----------------------------------------------------------- #
+# The levels the service takes for this model; its own 400 names them, and it is
+# the whole list: "high", the obvious word, is not among them. "none" is how the
+# serving stack spells "do not think", so it is folded into the switch below
+# rather than kept as a second way of saying off.
+REASONING_EFFORTS = ("low", "medium", "xhigh", "none")
+
+# Thinking is off unless .env turns it on (module docstring: it costs tokens and
+# latency on every call, and none of it can be shown).
+THINKING_DEFAULT = False
+
+_TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
+
+
+def _json_env(name: str) -> Optional[dict]:
+    """A dict-valued environment variable; ``None`` when unset, empty or unusable."""
     raw = os.environ.get(name)
     if not raw or not raw.strip():
-        return default
+        return None
     try:
         value = json.loads(raw)
     except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _flag_env(name: str, default: bool) -> bool:
+    """An on/off environment variable. Raises rather than guess at a third word."""
+    raw = (os.environ.get(name) or "").strip().lower()
+    if not raw:
         return default
-    return value if isinstance(value, dict) else default
+    if raw in _TRUE:
+        return True
+    if raw in _FALSE:
+        return False
+    raise RuntimeError(f"{name}={raw!r} is not on or off (1/0, true/false, yes/no).")
 
 
-# Passed straight through to the serving stack on every call. The default turns Qwen3's
-# thinking mode off (see the module docstring). It is a vLLM chat-template argument and
-# not universal — Mistral-Large refuses it outright ("chat_template is not supported for
-# Mistral tokenizers"), so that model needs OPENLLM_EXTRA_BODY={}.
-OPENLLM_EXTRA_BODY = _json_env(
-    "OPENLLM_EXTRA_BODY", {"chat_template_kwargs": {"enable_thinking": False}}
-)
+def _int_env(name: str) -> Optional[int]:
+    """A positive whole number from the environment, or ``None`` when unset."""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        raise RuntimeError(f"{name}={raw!r} is not a whole number of tokens.") from None
+    if value <= 0:
+        raise RuntimeError(f"{name}={raw!r} must be above zero; leave it empty for no cap.")
+    return value
+
+
+def reasoning_params() -> tuple[dict, Optional[str]]:
+    """``(extra_body, reasoning_effort)`` for one model, read from the environment.
+
+    The switches are listed in the module docstring. They are read here on every
+    build rather than frozen into constants at import, so that a notebook, a test
+    or a second model can change one with ``monkeypatch.setenv`` and see it.
+
+    Returns:
+        The body to pass through to the serving stack (``{}`` for none), and the
+        ``reasoning_effort`` field, or ``None`` when no level is asked for.
+
+    Raises:
+        RuntimeError: if a switch holds something the service cannot be asked.
+            Raised here, once, rather than left to come back as a 400 from every
+            model call — ``ModelErrorMiddleware`` would turn each of those into a
+            polite end of turn, and the agent would quietly do nothing all day.
+    """
+    thinking = _flag_env("OPENLLM_THINKING", THINKING_DEFAULT)
+    effort = (os.environ.get("OPENLLM_REASONING_EFFORT") or "").strip().lower()
+    if effort and effort not in REASONING_EFFORTS:
+        raise RuntimeError(
+            f"OPENLLM_REASONING_EFFORT={effort!r} is not one of "
+            f"{', '.join(REASONING_EFFORTS)}. The service refuses anything else: "
+            '"Unexpected reasoning effort high. Supported types are xhigh '
+            '(default), medium, and low."'
+        )
+    if effort == "none":
+        thinking = False
+    if not thinking:
+        # Off is off: a level left behind in .env does not reach the wire, where
+        # it would do nothing here and mean a 400 on a model that never took it.
+        effort = ""
+
+    body: dict[str, Any] = {}
+    if not thinking:
+        # Said explicitly, because the default at the service is to think, and
+        # this is the one line that stops it.
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+    else:
+        # With a level, the level decides and ``enable_thinking`` is left out:
+        # sent together, the chat-template argument wins and nothing thinks.
+        if not effort:
+            body["chat_template_kwargs"] = {"enable_thinking": True}
+        budget = _int_env("OPENLLM_THINKING_BUDGET")
+        if budget:
+            body["thinking_token_budget"] = budget
+
+    # A model that refuses the computed body (Mistral-Large: "chat_template is not
+    # supported for Mistral tokenizers") is served by setting OPENLLM_EXTRA_BODY={}.
+    override = _json_env("OPENLLM_EXTRA_BODY")
+    return (override if override is not None else body), (effort or None)
 
 
 # ---- builder ------------------------------------------------------------- #
@@ -112,6 +225,8 @@ def build_chat_model(model_name: str = OPENLLM_MODEL, *, stream: bool = True) ->
     Raises:
         RuntimeError: if ``OPENLLM_API_KEY`` is not set. Raised here rather than
             left to surface as a 401 from several layers inside the first run.
+            Also if a reasoning switch holds a value the service refuses
+            (``reasoning_params``).
     """
     api_key = os.environ.get("OPENLLM_API_KEY")
     if not api_key:
@@ -119,7 +234,12 @@ def build_chat_model(model_name: str = OPENLLM_MODEL, *, stream: bool = True) ->
             "OPENLLM_API_KEY is not set; put it in .env at the repo root before "
             "running the agent."
         )
-    extra = {"extra_body": dict(OPENLLM_EXTRA_BODY)} if OPENLLM_EXTRA_BODY else {}
+    body, effort = reasoning_params()
+    extra: dict[str, Any] = {}
+    if body:
+        extra["extra_body"] = dict(body)
+    if effort:
+        extra["reasoning_effort"] = effort
     return ChatOpenAI(
         model=model_name,
         api_key=api_key,

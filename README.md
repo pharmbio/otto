@@ -32,7 +32,7 @@ cp .env.example .env        # then open it and fill in OPENLLM_API_KEY
 printf 'OTTO_UID=%s\nOTTO_GID=%s\n' $(id -u) $(id -g) >> .env   # for Docker
 ```
 
-Otto is run with`Qwen/Qwen3.8-27B` (default, could be changed later) from SciLifeLab's [Open LLM service](https://openllm.scilifelab.se) . You could get an API key by registering an account there. 
+Otto is run with`Qwen/Qwen3.8-27B`, temp=1.0 (default, could be changed later) from SciLifeLab's [Open LLM service](https://openllm.scilifelab.se) . You could get an API key by registering an account there. 
 
 The last line is for Docker set up. It tells the container who you are. Leave it
 out, the container runs as root, which is okay. Every file the agent
