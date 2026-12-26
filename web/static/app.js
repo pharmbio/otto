@@ -16,7 +16,7 @@
  * or from an event, and a reload rebuilds it from the server. */
 
 import { api } from "./api.js";
-import { el, clear, bytes, when, plural, toast, confirmDialog, promptDialog, infoDialog } from "./dom.js";
+import { el, clear, bytes, when, toast, confirmDialog, promptDialog, infoDialog } from "./dom.js";
 import { Stream } from "./stream.js";
 import * as filesUI from "./files.js";
 import { wirePanes } from "./panes.js";
@@ -194,21 +194,72 @@ function paintTaskList() {
   }
   for (const task of state.tasks) {
     const working = state.busyWith === task.id;
-    host.append(el("button", {
-      class: "task-row",
-      type: "button",
-      "aria-current": task.id === state.taskId ? "true" : null,
-      onclick: () => goTask(task.id),
-    }, [
-      el("span", { class: "title", text: task.title || "Untitled task" }),
-      el("span", { class: "sub" }, [
-        el("span", { text: when(task.updated_at) }),
-        el("span", { text: task.message_count === null || task.message_count === undefined
-          ? "" : plural(task.message_count, "message", "messages") }),
-        working && el("span", { class: "working", text: "working" }),
+    const name = task.title || "Untitled task";
+    /* A row is two controls, so it cannot be one button: a button inside a
+     * button is not a thing the browser will build. The row is the box, the
+     * title opens the task, and the cross deletes it.
+     *
+     * What the row says about a task is what you choose one by: when you last
+     * touched it, and whether it is working now. How many messages are in it
+     * answers nothing you are asking at this moment — it is in the delete
+     * dialog, where the number is the size of what you are about to destroy. */
+    host.append(el("div", { class: "task-row" }, [
+      el("button", {
+        class: "task-open",
+        type: "button",
+        "aria-current": task.id === state.taskId ? "true" : null,
+        onclick: () => goTask(task.id),
+      }, [
+        el("span", { class: "title", text: name }),
+        el("span", { class: "sub" }, [
+          el("span", { text: when(task.updated_at) }),
+          working && el("span", { class: "working", text: "working" }),
+        ]),
       ]),
+      el("button", {
+        class: "task-delete",
+        type: "button",
+        title: `Delete "${name}"`,
+        "aria-label": `Delete "${name}"`,
+        onclick: () => deleteTask(task.id),
+      }, "\u00d7"),
     ]));
   }
+}
+
+/* Deleting a task, from the rail or from above the transcript. Both mean the
+ * same thing, and neither is necessarily the task on screen: the rail can
+ * delete one you are not reading, so nothing here assumes state.taskId. */
+async function deleteTask(id) {
+  const task = state.tasks.find((item) => item.id === id);
+  const name = task?.title || id;
+  if (state.busyWith === id) {
+    // Its messages would go out from under the turn writing them.
+    toast("That task is working. Stop it before deleting it.", "bad");
+    return;
+  }
+  // The task's files are not the conversation: delete_conversation drops the
+  // messages, and whatever the agent wrote stays where the lab can read it.
+  const sure = await confirmDialog({
+    title: "Delete this task?",
+    body: [`"${name}" and its ${task?.message_count ?? 0} messages are removed from the `
+           + "database. This cannot be undone.",
+           "Files the agent wrote stay in Agent output; delete them there if you want "
+           + "them gone."],
+    confirm: "Delete the task",
+  });
+  if (!sure) return;
+  try {
+    await api.remove(id);
+    toast("Task deleted.");
+    const rest = state.tasks.filter((item) => item.id !== id);
+    await loadTasks();
+    // Only go somewhere else if the task that went was the one being read.
+    if (state.taskId === id) {
+      if (rest.length) goTask(rest[0].id);
+      else startNewTask();
+    }
+  } catch (error) { toast(error.message, "bad"); }
 }
 
 /* The file areas: the bottom small pane in the files view. */
@@ -617,29 +668,7 @@ function wire() {
     } catch (error) { toast(error.message, "bad"); }
   });
 
-  $("delete-task").addEventListener("click", async () => {
-    const current = state.tasks.find((task) => task.id === state.taskId);
-    const name = current?.title || state.taskId;
-    // The task's files are not the conversation: delete_conversation drops the
-    // messages, and whatever the agent wrote stays where the lab can read it.
-    const sure = await confirmDialog({
-      title: "Delete this task?",
-      body: [`"${name}" and its ${current?.message_count ?? 0} messages are removed from the `
-             + "database. This cannot be undone.",
-             "Files the agent wrote stay in Agent output; delete them there if you want "
-             + "them gone."],
-      confirm: "Delete the task",
-    });
-    if (!sure) return;
-    try {
-      await api.remove(state.taskId);
-      toast("Task deleted.");
-      const rest = state.tasks.filter((task) => task.id !== state.taskId);
-      await loadTasks();
-      if (rest.length) goTask(rest[0].id);
-      else startNewTask();
-    } catch (error) { toast(error.message, "bad"); }
-  });
+  $("delete-task").addEventListener("click", () => deleteTask(state.taskId));
 
   $("files-upload-btn").addEventListener("click", () => $("files-input").click());
   $("files-input").addEventListener("change", (event) => {

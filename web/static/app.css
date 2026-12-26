@@ -430,24 +430,58 @@ body.resizing .splitter { pointer-events: auto; }
 .pane-body { flex: 1; overflow: auto; min-height: 0; }
 
 /* ----------------------------------------------------------------- rail -- */
+/* A row holds two controls, so the row itself is the box and not the button:
+ * the title opens the task, the cross deletes it. */
 .task-row {
-  display: block;
-  width: 100%;
-  text-align: left;
-  background: none;
-  border: none;
+  display: flex;
+  align-items: center;
   border-left: 2px solid transparent;
-  padding: 7px 11px 8px;
-  cursor: pointer;
-  color: var(--ink);
 }
 
 .task-row + .task-row { box-shadow: inset 0 1px 0 var(--line); }
 .task-row:hover { background: var(--surface); }
 
-.task-row[aria-current="true"] {
+.task-row:has(.task-open[aria-current="true"]) {
   background: var(--accent-soft);
   border-left-color: var(--taupe);
+}
+
+.task-open {
+  flex: 1 1 auto;
+  min-width: 0;             /* or the title pushes the row wider than the rail */
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 7px 4px 8px 11px;
+  cursor: pointer;
+  color: var(--ink);
+}
+
+/* One click from destroying a conversation, so it does not sit there asking
+ * to be hit: it appears under the pointer, or when the keyboard reaches it.
+ * On a touch screen there is no pointer to appear under, so it is always
+ * there. */
+.task-delete {
+  flex: none;
+  background: none;
+  border: none;
+  border-radius: var(--radius);
+  color: var(--ink-3);
+  font-size: 15px;
+  line-height: 1;
+  padding: 3px 7px 4px;
+  margin-right: 6px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-micro) ease, color var(--dur-micro) ease;
+}
+
+.task-row:hover .task-delete,
+.task-delete:focus-visible { opacity: 1; }
+.task-delete:hover { color: var(--fail); background: var(--fail-soft); }
+
+@media (hover: none) {
+  .task-delete { opacity: 1; }
 }
 
 .task-row .title {

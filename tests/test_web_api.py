@@ -6,6 +6,7 @@ Offline: no model is built, and the conversation database is a temp file.
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -60,6 +61,61 @@ def test_static_files_are_revalidated_not_guessed_at(client):
 
 def test_the_page_itself_is_revalidated(client):
     assert client.get("/").headers["cache-control"] == "no-cache"
+
+
+def test_the_page_names_one_version_of_every_file_it_loads(client):
+    """One stamp over the lot, so no two of them can come from different builds.
+
+    no-cache only stops the browser *guessing* from now on; a file already in
+    its cache from before that header shipped is still reused without asking.
+    The stamp is what makes that harmless: the URL is new, so there is nothing
+    to reuse, and the page that names it is itself revalidated every load.
+    """
+    html = client.get("/").text
+    stamps = set(re.findall(r"/static/[\w.-]+\?v=([0-9a-f]+)", html))
+    assert len(stamps) == 1, stamps
+
+    stamp = stamps.pop()
+    assert f'src="/static/app.js?v={stamp}"' in html
+    assert f'href="/static/app.css?v={stamp}"' in html
+
+
+def test_the_import_map_stamps_the_modules_app_js_imports(client):
+    """``app.js`` imports its siblings by relative path, inside the file.
+
+    No header reaches those specifiers, so stamping only ``src`` would leave
+    every imported module free to come from the cache — which is precisely the
+    pairing that broke the thinking selector (a cached ``api.js`` with no
+    ``setReasoning``). The import map rewrites them for the loader.
+    """
+    html = client.get("/").text
+    imports = json.loads(re.search(
+        r'<script type="importmap">(.*?)</script>', html, re.S).group(1))["imports"]
+
+    source = (webapp.config.STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    siblings = set(re.findall(r'from "\./([\w.-]+\.js)"', source))
+    assert siblings, "app.js imports nothing — has the page stopped using modules?"
+    for name in siblings:
+        assert f"/static/{name}" in imports, name
+        assert imports[f"/static/{name}"].startswith(f"/static/{name}?v=")
+
+    # the map must be in place before the one module script runs
+    assert html.index('type="importmap"') < html.index('type="module"')
+
+
+def test_a_stamped_url_is_served_and_the_stamp_follows_the_files(client, monkeypatch, tmp_path):
+    html = client.get("/").text
+    stamp = re.search(r"/static/app\.js\?v=([0-9a-f]+)", html).group(1)
+    assert client.get(f"/static/app.js?v={stamp}").status_code == 200
+
+    # a changed file is a changed stamp, which is a URL no cache has an answer for
+    folder = tmp_path / "static"
+    folder.mkdir()
+    (folder / "app.js").write_text("export const x = 1;\n")
+    monkeypatch.setattr(webapp.config, "STATIC_DIR", folder)
+    first = webapp._asset_stamp()
+    (folder / "app.js").write_text("export const x = 2;\n")
+    assert webapp._asset_stamp() != first
 
 
 def test_state_describes_this_installation(client):
