@@ -289,7 +289,6 @@ export function renderEditor(host, src, { onSave, onCancel }) {
       el("span", { class: "badge", text: "edit" }),
       el("span", { text: src.name }),
     ]),
-    el("div", { class: "path", text: src.rel }),
     el("div", { class: "acts" }, [
       status,
       el("button", { text: "Cancel", onclick: cancel }),

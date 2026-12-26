@@ -894,9 +894,9 @@ table.args pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-
 /* ------- preview ------- */
 .preview-host { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 
-/* A file read in the small pane is set a step smaller, and without the path
-   line: the crumbs above already say where it is. Open in Files gives it the
-   big pane when it deserves one. */
+/* A file read in the side pane is set a step smaller, and without the path
+   line: the crumbs above already say where it is. The pane is as big as you
+   drag it, so a long file gets room without going anywhere else. */
 #side-bottom .preview-head { padding: 7px 10px 8px; }
 #side-bottom .preview-head .path { display: none; }
 #side-bottom .preview-body { padding: 12px 14px 20px; }
