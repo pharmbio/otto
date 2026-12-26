@@ -19,6 +19,7 @@ import { api } from "./api.js";
 import { el, clear, bytes, when, plural, toast, confirmDialog, promptDialog, infoDialog } from "./dom.js";
 import { Stream } from "./stream.js";
 import * as filesUI from "./files.js";
+import { wirePanes } from "./panes.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -47,25 +48,18 @@ function parseHash() {
   const [path, query] = raw.split("?");
   const params = new URLSearchParams(query || "");
   const parts = path.split("/").filter(Boolean);
-  if (parts[0] === "files") {
-    return { view: "files", root: params.get("root") || "outputs",
-             path: params.get("path") || "", file: params.get("file") || "" };
-  }
-  // "run" is the name this view had before; a link from then still opens.
+  // "run" is the name this view had before, and "files" was the second view
+  // until the file panes became part of the task; a link from either still
+  // opens the task it belongs to rather than a dead end.
   if ((parts[0] === "task" || parts[0] === "run") && parts[1]) {
-    return { view: "task", id: decodeURIComponent(parts[1]) };
+    return { id: decodeURIComponent(parts[1]) };
   }
-  return { view: "task", id: null };
+  if (parts[0] === "files") return { id: params.get("task") || null };
+  return { id: null };
 }
 
 function goTask(id) {
   location.hash = `#/task/${encodeURIComponent(id)}`;
-}
-
-function goFiles(root, path = "", file = "") {
-  const params = new URLSearchParams({ root, path });
-  if (file) params.set("file", file);
-  location.hash = `#/files?${params.toString()}`;
 }
 
 /* ----------------------------------------------------------------- chrome -- */
@@ -208,13 +202,6 @@ function paintTaskList() {
 }
 
 /* The file areas: the bottom small pane in the files view. */
-function paintRoots() {
-  filesUI.renderRoots(clear($("roots-body")), state.app?.roots || [], {
-    current: state.files.root,
-    onPick: (root) => goFiles(root, ""),
-  });
-}
-
 /* ----------------------------------------------------------------- stream -- */
 function applyEvent(event) {
   if (event.seq) {
@@ -231,7 +218,7 @@ function applyEvent(event) {
     state.gate = null;
     paintRunState();
     loadTasks().catch(() => {});
-    if (state.view === "task") loadTaskFiles().catch(() => {});
+    loadTaskFiles().catch(() => {});
     return;
   }
   if (event.type === "ping") return;
@@ -326,8 +313,7 @@ async function loadTaskFiles() {
 }
 
 async function openFolder(root, path) {
-  if (state.view === "files") { goFiles(root, path); return; }
-  state.files = { root, path, current: null };
+  state.files = { root, path, current: state.files.current };
   const listing = await api.files(root, path);
   filesUI.renderCrumbs($("crumbs"), listing, (rel) => openFolder(root, rel));
   filesUI.renderList($("files-body"), listing, {
@@ -337,15 +323,10 @@ async function openFolder(root, path) {
   });
 }
 
-function previewHost() {
-  return state.view === "files" ? $("preview-host-files") : $("preview-host-task");
-}
-
 /* The lower small pane either holds a file or says how to put one there. */
 function showPreviewPane(open) {
   $("side").classList.toggle("has-preview", open);
   $("preview-close").hidden = !open;
-  $("preview-expand").hidden = !open;
   if (!open) {
     state.files.current = null;
     filesUI.renderEmptyPreview($("preview-host-task"), "No file open",
@@ -353,10 +334,39 @@ function showPreviewPane(open) {
   }
 }
 
+/* The preview pane in its other mode. Saving leaves you in the editor rather
+ * than throwing you back to the rendered view: an edit is rarely one edit, and
+ * the rendered view (with the washer lint, or the validator button) is one
+ * click away under Cancel when the work is done. */
+async function openEditor(file) {
+  const src = await api.fileSource(file.root, file.rel);
+  const editor = filesUI.renderEditor($("preview-host-task"), src, {
+    onSave: async (text) => {
+      try {
+        const saved = await api.saveFile(src.root, src.rel, text, src.modified);
+        src.modified = saved.modified;
+        editor.markSaved(text);
+        toast(`Saved ${src.name}.`);
+        refreshFileList();
+      } catch (error) {
+        toast(error.message, "bad");
+      }
+    },
+    onCancel: {
+      confirm: () => confirmDialog({
+        title: `Close without saving ${src.name}?`,
+        body: ["The changes you made in the editor will be lost."],
+        confirm: "Discard the changes",
+      }),
+      close: () => openPreview(file.root, file.rel).catch(() => {}),
+    },
+  });
+}
+
 async function openPreview(root, rel) {
   state.files.current = rel;
-  if (state.view === "task") showPreviewPane(true);
-  const host = previewHost();
+  showPreviewPane(true);
+  const host = $("preview-host-task");
   filesUI.renderEmptyPreview(host, "Opening", rel);
   let data;
   try {
@@ -365,11 +375,8 @@ async function openPreview(root, rel) {
     filesUI.renderEmptyPreview(host, "Cannot open this file", error.message);
     return;
   }
-  if (state.view === "files") {
-    const params = new URLSearchParams({ root, path: state.files.path, file: rel });
-    history.replaceState(null, "", `#/files?${params.toString()}`);
-  }
   filesUI.renderPreview(host, data, {
+    onEdit: (file) => openEditor(file).catch((error) => toast(error.message, "bad")),
     onDelete: async (file) => {
       const ok = await confirmDialog({
         title: `Delete ${file.name}?`,
@@ -427,33 +434,16 @@ function showValidation(host, result) {
 }
 
 function refreshFileList() {
-  if (state.view === "files") loadFilesView();
-  else loadTaskFiles();
-}
-
-async function loadFilesView() {
-  const { root, path } = state.files;
-  $("files-title").textContent = state.app?.roots?.find((item) => item.key === root)?.label || "Files";
-  let listing;
-  try {
-    listing = await api.files(root, path);
-  } catch (error) {
-    clear($("files-body")).append(el("div", { class: "empty" }, [
-      el("strong", { text: "Folder not found" }),
-      el("div", { text: error.message }),
-    ]));
-    return;
+  // Whatever folder of the task you are standing in, not always its root.
+  if (state.files.path && state.files.path !== state.scope.rel) {
+    openFolder(state.files.root, state.files.path).catch(() => {});
+  } else {
+    loadTaskFiles().catch(() => {});
   }
-  filesUI.renderCrumbs($("crumbs"), listing, (rel) => goFiles(root, rel));
-  filesUI.renderList($("files-body"), listing, {
-    current: state.files.current,
-    onOpenDir: (rel) => goFiles(root, rel),
-    onOpenFile: (item) => openPreview(item.root, item.rel),
-  });
 }
 
 async function uploadFiles(fileList) {
-  const { root, path } = state.view === "files" ? state.files : state.scope;
+  const { root, path } = state.files.path ? state.files : state.scope;
   for (const file of fileList) {
     try {
       await api.upload(root, path, file);
@@ -541,50 +531,9 @@ function openSetup() {
 }
 
 /* ------------------------------------------------------------------ wiring */
-function setView(view) {
-  state.view = view;
-  document.body.dataset.view = view;
-  document.querySelectorAll(".tabs button").forEach((button) => {
-    if (button.dataset.goto === view) button.setAttribute("aria-current", "page");
-    else button.removeAttribute("aria-current");
-  });
-  // The rail is the tasks in both views now, so it never changes meaning.
-  $("files-open").hidden = view === "files";
-  $("side-bottom-title").textContent = view === "files" ? "File areas" : "Preview";
-  $("preview-close").hidden = view === "files";
-  $("preview-expand").hidden = view === "files";
-  if (view === "task") returnToTask();
-  paintTaskList();
-  if (view === "files") paintRoots();
-}
-
-/* Coming back from the files view, the small panes may be pointing at another
- * root entirely. The task view is about this task, so put them back on it, and
- * re-open the file in the pane that is now the one on screen. */
-function returnToTask() {
-  const { root, rel } = state.scope;
-  const inScope = state.files.root === root
-    && (state.files.path === rel || state.files.path.startsWith(`${rel}/`));
-  if (!inScope) {
-    state.files.current = null;
-    loadTaskFiles().catch(() => {});
-  }
-  if (state.files.current) openPreview(state.files.root, state.files.current).catch(() => {});
-  else showPreviewPane(false);
-}
-
 async function route() {
   const target = parseHash();
-  if (target.view === "files") {
-    setView("files");
-    state.files = { root: target.root, path: target.path, current: target.file || null };
-    await loadFilesView();
-    if (target.file) await openPreview(target.root, target.file);
-    else filesUI.renderEmptyPreview(previewHost(), "No file selected",
-      "Pick a file from the list to read it here.");
-    return;
-  }
-  setView("task");
+  paintTaskList();
   if (!target.id) {
     const { id } = await api.newConversation();
     goTask(id);
@@ -609,34 +558,14 @@ function wire() {
   stream = new Stream($("stream-inner"), {
     onAnswer: (gateId, choice, message) =>
       api.answer(state.taskId, gateId, choice, message).catch((error) => toast(error.message, "bad")),
-    onOpenFile: (link) => {
-      if (state.view === "files") goFiles(link.root, link.rel.split("/").slice(0, -1).join("/"), link.rel);
-      else openPreview(link.root, link.rel);
-    },
+    onOpenFile: (link) => openPreview(link.root, link.rel),
   });
 
-  document.querySelectorAll(".tabs button").forEach((button) => {
-    button.addEventListener("click", () => {
-      if (button.dataset.goto === "files") {
-        // Take the folder and the file you already have, not the task's root:
-        // the tab changes which pane a file fills, not which file that is.
-        goFiles(state.files.root || state.scope.root,
-                state.files.path ?? state.scope.rel,
-                state.files.current || "");
-      }
-      else if (state.taskId) goTask(state.taskId);
-      else location.hash = "#/task";
-    });
-  });
+  wirePanes();
 
   $("new-task").addEventListener("click", () => startNewTask().catch((e) => toast(e.message, "bad")));
   $("rail-refresh").addEventListener("click", () => loadTasks().catch((e) => toast(e.message, "bad")));
-  $("files-open").addEventListener("click", () => goFiles(state.files.root, state.files.path));
   $("preview-close").addEventListener("click", () => showPreviewPane(false));
-  $("preview-expand").addEventListener("click", () => {
-    const rel = state.files.current;
-    if (rel) goFiles(state.files.root, rel.split("/").slice(0, -1).join("/"), rel);
-  });
 
   $("send").addEventListener("click", send);
   $("composer").addEventListener("keydown", (event) => {

@@ -217,6 +217,13 @@ export function renderPreview(host, data, handlers = {}) {
       toast("Path copied.");
     } catch { toast("The browser would not let the page copy.", "bad"); }
   } }));
+  // A notebook is left out on purpose: work_log.ipynb is rewritten from the
+  // stored messages whenever the agent stops, so an edit to it is work thrown
+  // away at the next turn rather than a change to anything.
+  const EDITABLE = new Set(["markdown", "code", "table", "records"]);
+  if (data.writable && !data.truncated && EDITABLE.has(data.kind)) {
+    acts.append(el("button", { text: "Edit", onclick: () => handlers.onEdit?.(data) }));
+  }
   if (data.writable) {
     acts.append(el("button", { text: "Rename", onclick: () => handlers.onRename?.(data) }));
     acts.append(el("button", { class: "danger", text: "Delete",
@@ -228,15 +235,99 @@ export function renderPreview(host, data, handlers = {}) {
   return { head, body };
 }
 
-export function renderRoots(host, roots, { current, onPick }) {
+
+/* The same pane, in the other mode. A plain textarea rather than a syntax
+ * editor: the lab machine has no npm and no CDN, the files are small, and the
+ * thing that actually catches mistakes in a process file is the validator,
+ * which is one button away once this is saved.
+ *
+ * Tab indents, because these are Python files and a four-space indent is the
+ * difference between a process that parses and one that does not. That does
+ * trap Tab inside the box, so Escape leaves — the hint line says so. */
+export function renderEditor(host, src, { onSave, onCancel }) {
   clear(host);
-  roots.forEach((root) => host.append(el("button", {
-    class: "root-row",
-    type: "button",
-    "aria-current": current === root.key ? "true" : null,
-    onclick: () => onPick(root.key),
-  }, [
-    el("span", { class: "label", text: root.label }),
-    el("span", { class: "note", text: root.note }),
-  ])));
+
+  const area = el("textarea", {
+    class: "editor",
+    spellcheck: "false",
+    autocapitalize: "off",
+    autocomplete: "off",
+    "aria-label": `Contents of ${src.name}`,
+    text: src.text,
+  });
+
+  const status = el("span", { class: "note", text: "No changes yet" });
+  const dirty = () => area.value !== src.text;
+  const mark = () => {
+    status.textContent = dirty() ? "Unsaved changes" : "No changes yet";
+    status.classList.toggle("warn", dirty());
+  };
+
+  const save = async (button) => {
+    if (!dirty()) { toast("Nothing to save."); return; }
+    button.disabled = true;
+    const original = button.textContent;
+    button.textContent = "Saving…";
+    try {
+      await onSave(area.value);
+    } finally {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  };
+
+  const cancel = async () => {
+    if (dirty() && !(await onCancel.confirm())) return;
+    onCancel.close();
+  };
+
+  const saveButton = el("button", { class: "btn primary", text: "Save",
+    onclick: (event) => save(event.currentTarget) });
+
+  const head = el("div", { class: "preview-head editing" }, [
+    el("div", { class: "name" }, [
+      el("span", { class: "badge", text: "edit" }),
+      el("span", { text: src.name }),
+    ]),
+    el("div", { class: "path", text: src.rel }),
+    el("div", { class: "acts" }, [
+      status,
+      el("button", { text: "Cancel", onclick: cancel }),
+      saveButton,
+    ]),
+  ]);
+
+  area.addEventListener("input", mark);
+  area.addEventListener("keydown", (event) => {
+    const meta = event.metaKey || event.ctrlKey;
+    if (meta && event.key === "s") { event.preventDefault(); save(saveButton); return; }
+    if (meta && event.key === "Enter") { event.preventDefault(); save(saveButton); return; }
+    if (event.key === "Escape") { event.preventDefault(); cancel(); return; }
+    if (event.key !== "Tab") return;
+    /* indent the selected lines, or insert one level where the caret is */
+    event.preventDefault();
+    const { selectionStart: from, selectionEnd: to, value } = area;
+    const startOfLine = value.lastIndexOf("\n", from - 1) + 1;
+    if (from !== to || event.shiftKey) {
+      const block = value.slice(startOfLine, to);
+      const lines = block.split("\n");
+      const next = event.shiftKey
+        ? lines.map((line) => line.replace(/^ {1,4}/, ""))
+        : lines.map((line) => `    ${line}`);
+      const joined = next.join("\n");
+      area.setRangeText(joined, startOfLine, to, "select");
+    } else {
+      area.setRangeText("    ", from, to, "end");
+    }
+    mark();
+  });
+
+  const foot = el("div", { class: "editor-hint" }, [
+    el("span", { text: "Tab indents · Shift+Tab outdents · Cmd/Ctrl+S saves · Esc closes" }),
+  ]);
+
+  host.append(head, area, foot);
+  area.focus();
+  area.setSelectionRange(0, 0);
+  return { area, markSaved: (text) => { src.text = text; mark(); } };
 }

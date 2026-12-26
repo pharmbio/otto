@@ -36,6 +36,32 @@ def test_the_page_is_served_at_the_root(client):
     assert "/static/app.js" in response.text
 
 
+def test_static_files_are_revalidated_not_guessed_at(client):
+    """A stale module beside a fresh one is a broken page, not an old one.
+
+    Starlette sends an ETag but no Cache-Control, and without one a browser may
+    cache a file for a while on its own guess. The page is ES modules that
+    import each other, so a cached api.js from before a pull is missing names
+    that the new app.js already calls (this is how api.setReasoning went
+    undefined). no-cache keeps the file in the cache and only removes the
+    guessing: the ETag still answers 304.
+    """
+    for path in ("/static/app.js", "/static/api.js", "/static/app.css"):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert response.headers["cache-control"] == "no-cache", path
+
+    # and revalidating an unchanged file still costs no bytes
+    first = client.get("/static/api.js")
+    again = client.get("/static/api.js", headers={"If-None-Match": first.headers["etag"]})
+    assert again.status_code == 304
+    assert again.content == b""
+
+
+def test_the_page_itself_is_revalidated(client):
+    assert client.get("/").headers["cache-control"] == "no-cache"
+
+
 def test_state_describes_this_installation(client):
     state = client.get("/api/state").json()
     assert state["model"]
@@ -74,6 +100,38 @@ def test_a_choice_the_interface_cannot_offer_is_refused(client):
 def test_a_folder_lists_its_files(client):
     listing = client.get("/api/files", params={"root": "outputs", "path": "run-1"}).json()
     assert [f["name"] for f in listing["files"]] == ["brief.md"]
+
+
+def test_a_file_can_be_read_edited_and_read_back(client, output_root):
+    """The editor's round trip: fetch the source, post it back, see the change."""
+    src = client.get("/api/files/source",
+                     params={"root": "outputs", "path": "run-1/brief.md"}).json()
+    assert src["text"] == (output_root / "run-1" / "brief.md").read_text()
+
+    saved = client.post("/api/files/save", json={
+        "root": "outputs", "path": "run-1/brief.md",
+        "text": "# Rewritten from the browser\n", "modified": src["modified"]})
+    assert saved.status_code == 200
+    assert (output_root / "run-1" / "brief.md").read_text() == "# Rewritten from the browser\n"
+
+
+def test_saving_over_a_file_that_moved_on_is_refused(client):
+    stale = client.post("/api/files/save", json={
+        "root": "outputs", "path": "run-1/brief.md", "text": "mine", "modified": 1.0})
+    assert stale.status_code == 400
+    assert "changed on disk" in stale.json()["error"]
+
+
+def test_the_skills_root_refuses_a_save(client):
+    response = client.post("/api/files/save", json={
+        "root": "skills", "path": "protocol_design/SKILL.md", "text": "rewritten"})
+    assert response.status_code == 400
+
+
+def test_a_save_outside_the_roots_is_refused(client):
+    response = client.post("/api/files/save", json={
+        "root": "outputs", "path": "../../etc/passwd", "text": "x"})
+    assert response.status_code == 400
 
 
 def test_a_path_outside_the_roots_is_a_plain_refusal(client):

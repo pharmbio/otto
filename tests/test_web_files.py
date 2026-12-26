@@ -233,3 +233,108 @@ def test_delete_removes_a_folder_and_counts_it_first(outputs):
     assert files.count_contents("outputs", "run-1/figures") == 2
     files.delete("outputs", "run-1/figures")
     assert not (outputs / "figures").exists()
+
+
+# ---------------------------------------------------------------------------- #
+# Editing a file in place
+# ---------------------------------------------------------------------------- #
+def test_editing_writes_the_text_back(outputs):
+    target = outputs / "process.py"
+    target.write_text("old\n")
+    files.write_text("outputs", "run-1/process.py", "new\nlines\n")
+    assert target.read_text() == "new\nlines\n"
+
+
+def test_a_textarea_crlf_is_stored_as_lf(outputs):
+    """The validator and the orchestrator read these files; they want LF."""
+    target = outputs / "process.py"
+    target.write_text("x\n")
+    files.write_text("outputs", "run-1/process.py", "a\r\nb\rc\n")
+    assert target.read_bytes() == b"a\nb\nc\n"
+
+
+def test_the_read_only_root_refuses_an_edit():
+    with pytest.raises(files.FileAccessError):
+        files.write_text("skills", "protocol_design/SKILL.md", "rewritten")
+
+
+@pytest.mark.parametrize("path", ["../escape.py", "/etc/passwd", "a/../../../x"])
+def test_editing_cannot_climb_out_of_a_root(outputs, path):
+    with pytest.raises(files.FileAccessError):
+        files.write_text("outputs", path, "anything")
+
+
+def test_editing_refuses_a_file_that_is_not_there(outputs):
+    """An edit changes a file; it is not a way to create one by mistyping."""
+    with pytest.raises(files.FileAccessError):
+        files.write_text("outputs", "run-1/never-written.py", "text")
+
+
+def test_editing_refuses_a_folder(outputs):
+    (outputs / "processes").mkdir()
+    with pytest.raises(files.FileAccessError):
+        files.write_text("outputs", "run-1/processes", "text")
+
+
+def test_editing_refuses_a_binary_file(outputs):
+    target = outputs / "plate.png"
+    target.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+    with pytest.raises(files.FileAccessError):
+        files.write_text("outputs", "run-1/plate.png", "not a picture")
+    assert target.read_bytes().startswith(b"\x89PNG")
+
+
+def test_a_file_changed_underneath_is_not_overwritten(outputs):
+    """The agent writes into these folders while someone has one open."""
+    target = outputs / "process.py"
+    target.write_text("what the editor opened\n")
+    opened_at = files.source("outputs", "run-1/process.py")["modified"]
+
+    import os
+    target.write_text("what the agent wrote\n")
+    os.utime(target, (opened_at + 5, opened_at + 5))
+
+    with pytest.raises(files.FileAccessError, match="changed on disk"):
+        files.write_text("outputs", "run-1/process.py", "the edit", opened_at)
+    assert target.read_text() == "what the agent wrote\n"
+
+
+def test_an_unchanged_file_saves_against_its_own_mtime(outputs):
+    target = outputs / "process.py"
+    target.write_text("first\n")
+    opened_at = files.source("outputs", "run-1/process.py")["modified"]
+    files.write_text("outputs", "run-1/process.py", "second\n", opened_at)
+    assert target.read_text() == "second\n"
+
+
+def test_a_file_too_big_to_have_been_read_whole_is_not_saved_over(outputs, monkeypatch):
+    """The editor only ever held the first TEXT_LIMIT bytes of it."""
+    monkeypatch.setattr(files, "TEXT_LIMIT", 10)
+    target = outputs / "long.csv"
+    target.write_text("a" * 50)
+    with pytest.raises(files.FileAccessError, match="too big"):
+        files.write_text("outputs", "run-1/long.csv", "short")
+    assert len(target.read_text()) == 50
+
+
+def test_source_gives_the_text_and_refuses_binary(outputs):
+    (outputs / "brief.md").write_text("# Title\n")
+    assert files.source("outputs", "run-1/brief.md")["text"] == "# Title\n"
+    (outputs / "plate.png").write_bytes(b"\x00\x01\x02")
+    with pytest.raises(files.FileAccessError):
+        files.source("outputs", "run-1/plate.png")
+
+
+def test_a_failed_write_leaves_no_rubbish_behind(outputs, monkeypatch):
+    """The temp file goes in the same folder, so it must not survive a failure."""
+    target = outputs / "process.py"
+    target.write_text("original\n")
+
+    def explode(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(files.os, "replace", explode)
+    with pytest.raises(OSError):
+        files.write_text("outputs", "run-1/process.py", "new text")
+    assert target.read_text() == "original\n"
+    assert [p.name for p in outputs.iterdir()] == ["process.py"]

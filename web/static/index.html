@@ -21,10 +21,6 @@
     </svg>
     <span>lab agent</span>
   </div>
-  <nav class="tabs" aria-label="Views">
-    <button data-goto="task" aria-current="page">Conversation</button>
-    <button data-goto="files">All files</button>
-  </nav>
   <div class="spacer"></div>
   <div class="meta" id="topmeta"></div>
   <button class="icon-btn" id="theme-btn" title="Light or dark">Dark</button>
@@ -43,6 +39,10 @@
       <button class="btn primary wide" id="new-task">+ Start a new task</button>
     </div>
   </aside>
+
+  <div class="splitter splitter-x" id="split-rail" role="separator"
+       aria-orientation="vertical" aria-label="Width of the task list"
+       aria-valuemin="170" aria-valuemax="560" tabindex="0"></div>
 
   <!-- The work stream: what was asked, what the agent did, what it answered. -->
   <section class="pane stream-pane">
@@ -74,35 +74,34 @@
     </div>
   </section>
 
-  <!-- The two small panes, beside the big one in both views: a list of files
-       on top, and under it whatever is open — the preview in the run view, the
-       file areas in the files view, where the preview has the big pane. -->
+  <div class="splitter splitter-x" id="split-side" role="separator"
+       aria-orientation="vertical" aria-label="Width of the file panes"
+       aria-valuemin="260" aria-valuemax="760" tabindex="0"></div>
+
+  <!-- The files of the task in hand: the folder on top, the file you opened
+       under it. Both are this conversation's own output folder; there is no
+       second view to leave them pointing somewhere else. -->
   <aside class="pane side" id="side">
     <section class="side-pane" id="side-top">
       <div class="pane-head">
         <span id="files-title">Files of this task</span><span class="spacer"></span>
         <button id="files-upload-btn" title="Copy a file into this folder">Add file</button>
-        <button id="files-open">Open in Files</button>
       </div>
       <div class="crumbs" id="crumbs"></div>
       <div class="pane-body" id="files-body"></div>
       <input type="file" id="files-input" hidden multiple>
     </section>
+    <div class="splitter splitter-y" id="split-files" role="separator"
+         aria-orientation="horizontal" aria-label="Height of the file list"
+         aria-valuemin="80" tabindex="0"></div>
     <section class="side-pane" id="side-bottom">
       <div class="pane-head">
         <span id="side-bottom-title">Preview</span><span class="spacer"></span>
-        <button id="preview-expand" hidden title="Read it in the big pane">Open in Files</button>
         <button id="preview-close" hidden>Close</button>
       </div>
       <div class="preview-host" id="preview-host-task"></div>
-      <div class="pane-body" id="roots-body"></div>
     </section>
   </aside>
-
-  <!-- The big pane of the files view: reading a file is the task there. -->
-  <section class="pane preview-pane">
-    <div class="preview-host" id="preview-host-files"></div>
-  </section>
 
 </main>
 

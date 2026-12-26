@@ -44,6 +44,10 @@ export const api = {
   deleteFile: (root, path) =>
     request(`/api/files?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`, { method: "DELETE" }),
   renameFile: (root, path, name) => request("/api/files/rename", json("POST", { root, path, name })),
+  fileSource: (root, path) =>
+    request(`/api/files/source?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`),
+  saveFile: (root, path, text, modified) =>
+    request("/api/files/save", json("POST", { root, path, text, modified })),
   validate: (root, path) => request("/api/validate", json("POST", { root, path })),
 
   upload: (root, path, file) => {

@@ -281,6 +281,25 @@ def rename_file(body: RenameFile) -> dict[str, Any]:
     return files.rename(body.root, body.path, body.name)
 
 
+@app.get("/api/files/source")
+def file_source(root: str = Query(...), path: str = Query(...)) -> dict[str, Any]:
+    """The text of a file as it is on disk right now, for the editor."""
+    return files.source(root, path)
+
+
+class SaveFile(BaseModel):
+    root: str
+    path: str
+    text: str
+    #: the mtime the editor opened with; the save is refused if disk has moved on
+    modified: Optional[float] = None
+
+
+@app.post("/api/files/save")
+def save_file(body: SaveFile) -> dict[str, Any]:
+    return files.write_text(body.root, body.path, body.text, body.modified)
+
+
 @app.delete("/api/files")
 def delete_file(root: str = Query(...), path: str = Query(...)) -> dict[str, Any]:
     return files.delete(root, path)

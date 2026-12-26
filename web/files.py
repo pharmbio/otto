@@ -9,8 +9,8 @@ The boundary is ``config.roots()``. A request names a root by key and a path
 relative to it; ``resolve`` joins them, resolves symlinks, and then checks the
 result is really inside that root. A path that climbs out (``..``), an absolute
 path, or a symlink pointing elsewhere is refused before anything is opened.
-Writes (upload, rename, delete) additionally need the root to be writable, which
-the skills root is not.
+Writes (upload, rename, delete, edit) additionally need the root to be writable,
+which the skills root is not.
 
 Previews are built here and rendered in ``render``; the split is deliberate, so
 "which files may I touch" stays in one place and "how does a file look" in
@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
+import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
@@ -295,6 +297,91 @@ def preview(root_key: str, rel: str) -> dict[str, Any]:
     if path.suffix.lower() == ".prog":
         out["lint"] = _prog_report(text)
     return out
+
+
+def source(root_key: str, rel: str) -> dict[str, Any]:
+    """The raw text of a file, for the editor, with what it takes to save it.
+
+    Separate from ``preview`` on purpose. A preview is built for reading and
+    carries rendered HTML; an editor wants the bytes as they are, and it wants
+    them *now* rather than whenever the pane was last painted, because the
+    agent writes into these same folders while someone is looking at them.
+    ``modified`` is read here and handed back to ``write_text`` as the answer
+    to "is this still the file I opened?".
+    """
+    root, path = resolve(root_key, rel)
+    if not path.exists():
+        raise FileAccessError(f"no such file: {rel}")
+    if path.is_dir():
+        raise FileAccessError(f"{rel} is a folder")
+    if _is_binary(path):
+        raise FileAccessError(f"{path.name} is not a text file, so it cannot be edited here.")
+
+    text, truncated = _read_text(path)
+    return {
+        "root": root.key,
+        "rel": _rel(root, path),
+        "name": path.name,
+        "text": text,
+        "truncated": truncated,
+        "modified": path.stat().st_mtime,
+        "writable": root.writable,
+    }
+
+
+def write_text(root_key: str, rel: str, text: str, modified: Optional[float] = None) -> dict[str, Any]:
+    """Save edited text over an existing file, or refuse and say why.
+
+    Four things are checked before anything is written, because every one of
+    them has a way of destroying work that cannot be got back:
+
+    * the root is writable, so the skills library stays read-only;
+    * the file exists already — editing changes a file, it does not create one,
+      and a typo in a path should not quietly leave a new file behind;
+    * it is not binary, so an image cannot be replaced by the text of its own
+      mangled decoding;
+    * it was not truncated on the way out. A file over ``TEXT_LIMIT`` is shown
+      from the top only, and saving that back would silently drop everything
+      past the cut.
+
+    ``modified`` is the mtime the editor was opened with. If the file on disk
+    has moved on since — the agent finished a turn and rewrote it — the save is
+    refused rather than resolved, because only the person looking at both
+    versions can say which one is right.
+
+    The write itself goes to a temporary file in the same folder and is moved
+    into place, so a crash or a full disk leaves the original untouched instead
+    of half a file.
+    """
+    root, path = resolve(root_key, rel)
+    _require_writable(root)
+    if not path.exists():
+        raise FileAccessError(f"no such file: {rel}")
+    if path.is_dir():
+        raise FileAccessError(f"{rel} is a folder")
+    if _is_binary(path):
+        raise FileAccessError(f"{path.name} is not a text file.")
+    if path.stat().st_size > TEXT_LIMIT:
+        raise FileAccessError(
+            f"{path.name} is too big to edit here ({path.stat().st_size // 1_000_000} MB); "
+            "the editor only ever held the first part of it.")
+    if modified is not None and abs(path.stat().st_mtime - modified) > 1e-6:
+        raise FileAccessError(
+            f"{path.name} changed on disk since you opened it — the agent may have "
+            "rewritten it. Close the editor and open it again to see the new version; "
+            "your text has not been saved over it.")
+
+    # textareas hand back CRLF; the lab's files are LF and the validator reads them
+    body = text.replace("\r\n", "\n").replace("\r", "\n")
+    handle, temporary = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as writer:
+            writer.write(body)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+    return {**entry(root, path), "modified": path.stat().st_mtime}
 
 
 def image_bytes(root_key: str, rel: str) -> tuple[bytes, str]:
