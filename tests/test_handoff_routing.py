@@ -310,14 +310,19 @@ def result(state_, detail="", label="a.prog", run_id="run1"):
 
 
 class FakeAdapter:
-    """A platform adapter (the contract in ``core/platform/__init__.py``), no service behind it."""
+    """A platform adapter (the contract in ``core/platform/active.py``), no service behind it."""
 
     NAME = "fake service"
     PENDING, FINISHED, FAILED = "pending", "finished", "failed"
 
-    def __init__(self, jobs=(), refs=(), problems=(), polls=()):
+    def __init__(self, jobs=(), refs=(), problems=(), polls=(), deferred=(), rounds=()):
         self._jobs, self._refs, self._problems = list(jobs), list(refs), list(problems)
+        self._deferred = list(deferred)
         self._polls = list(polls)
+        #: one ``(refs, problems, deferred)`` per ``submit`` call, for a batch
+        #: that goes in over several passes. Without it every call answers the
+        #: same ``refs`` / ``problems`` / ``deferred``.
+        self._rounds = list(rounds)
         self.asked: list[list[dict]] = []
         self.submitted: list[list[dict]] = []
         self.polled: list[list[dict]] = []
@@ -328,11 +333,16 @@ class FakeAdapter:
 
     def submit(self, jobs):
         self.submitted.append(list(jobs))
-        return list(self._refs), list(self._problems)
+        if self._rounds:
+            round_ = self._rounds.pop(0) if len(self._rounds) > 1 else self._rounds[0]
+            return tuple(list(part) for part in round_)
+        return list(self._refs), list(self._problems), list(self._deferred)
 
     def poll(self, refs):
         self.polled.append(list(refs))
-        return self._polls.pop(0) if len(self._polls) > 1 else list(self._polls[0])
+        answer = self._polls.pop(0) if len(self._polls) > 1 else list(self._polls[0])
+        ids = {ref["id"] for ref in refs}
+        return [r for r in answer if r["id"] in ids]
 
 
 @pytest.fixture
@@ -438,9 +448,14 @@ def test_platform_node_asks_when_the_run_outlasts_the_deadline(platform, answer,
     assert payloads[0]["type"] == "platform_wait"
     assert [o["key"] for o in payloads[0]["options"]] == ["wait", "end"]
     assert "running" in payloads[0]["question"]
-    assert update == {"human_decision": "end", "run_active": False,
-                      "platform_refs": [], "approved_artifacts": []}
+    assert update["human_decision"] == "end"            # → END
     assert len(fake.submitted) == 1  # stopping following it does not send it again
+    # The run is still going, and the service has no run list: a ref dropped
+    # here is a run nobody can ask after again. It stays, and so does the way
+    # back to it.
+    assert update["platform_refs"] == [REF] and update["run_active"] is True
+    assert update["approved_artifacts"] == [] and update["platform_backlog"] == []
+    assert "still running" in text_of(update["messages"][0])
 
 
 def test_platform_node_keeps_waiting_when_the_human_says_so(platform, answer, monkeypatch):
@@ -721,3 +736,157 @@ def test_a_whole_batch_that_ran_needs_no_caveat() -> None:
     results = [{**r, "state": "finished", "detail": "finished"} for r in refs]
     event = lab_platform._report(refs, results, [], submitted=2)["messages"][0].content
     assert "2 of 2 finished" in event
+
+
+# ---------------------------------------------------------------------------- #
+# A batch bigger than the platform
+# ---------------------------------------------------------------------------- #
+# The washer takes three tests at a time and keeps no queue, so a round of
+# seven comes back refused four times over. Those four used to be reported as
+# problems and dropped: `approved_artifacts` was cleared with the submission and
+# the approval gate had already baselined their mtimes, so nothing on disk and
+# nothing in the state could bring them back. Seen on 2026-12-26 in
+# 20261226-161736-882391, where three programs were approved, never washed, and
+# never mentioned again. The node is the queue now.
+
+
+def jobs(*names):
+    return [{"label": f"{n}.prog", "source": f"outputs/c/{n}.prog",
+             "payload": {"protocol": n, "n_washes": 2, "coverage_checks": [1]}} for n in names]
+
+
+def refs_for(*names):
+    return [{"label": f"{n}.prog", "id": f"run_{n}"} for n in names]
+
+
+def finished_for(*names):
+    return [{**ref, "state": "finished", "detail": "finished with no coverage images"}
+            for ref in refs_for(*names)]
+
+
+def test_a_batch_bigger_than_the_platform_goes_in_as_slots_free(platform):
+    """Seven approved, three slots: the node feeds the rest in and all seven run."""
+    seven = jobs("p1", "p2", "p3", "p4", "p5", "p6", "p7")
+    fake = platform(
+        jobs=seven,
+        rounds=[(refs_for("p1", "p2", "p3"), [], seven[3:]),
+                (refs_for("p4", "p5", "p6"), [], seven[6:]),
+                (refs_for("p7"), [], [])],
+        polls=[finished_for("p1", "p2", "p3", "p4", "p5", "p6", "p7")],
+    )
+    update = run_platform(approved_artifacts=[PROGRAM_ARTIFACT])
+
+    assert [[j["label"] for j in batch] for batch in fake.submitted] == [
+        ["p1.prog", "p2.prog", "p3.prog", "p4.prog", "p5.prog", "p6.prog", "p7.prog"],
+        ["p4.prog", "p5.prog", "p6.prog", "p7.prog"],
+        ["p7.prog"],
+    ]
+    event = text_of(update["messages"][0])
+    assert "7 of 7 finished" in event
+    assert update["platform_backlog"] == [] and update["run_active"] is False
+
+
+def test_the_backlog_is_only_offered_again_when_a_run_ends(platform):
+    """A slot opens when a run ends and at no other moment; asking in between is noise."""
+    two = jobs("p1", "p2")
+    fake = platform(
+        jobs=two,
+        rounds=[(refs_for("p1"), [], two[1:]), (refs_for("p2"), [], [])],
+        polls=[[{**refs_for("p1")[0], "state": "pending", "detail": "running"}],
+               finished_for("p1", "p2")],
+    )
+    run_platform(approved_artifacts=[PROGRAM_ARTIFACT])
+    assert len(fake.submitted) == 2 and len(fake.polled) == 3
+
+
+def test_the_queue_waits_for_a_slot_rather_than_handing_work_back(platform, monkeypatch):
+    """A full platform is waited on: the node asks again until a slot appears."""
+    two = jobs("p1", "p2")
+    waiting = [dict(job, note="no free slot right now") for job in two]
+    fake = platform(
+        jobs=two,
+        # full, full, then room for both
+        rounds=[([], [], waiting), ([], [], waiting), (refs_for("p1", "p2"), [], [])],
+        polls=[finished_for("p1", "p2")],
+    )
+    monkeypatch.setattr(lab_platform, "SLOT_DEADLINE", 1e6)   # the human is not needed here
+    update = run_platform(approved_artifacts=[PROGRAM_ARTIFACT])
+
+    assert len(fake.submitted) == 3 and fake.polled == [refs_for("p1", "p2")]
+    assert "2 of 2 finished" in text_of(update["messages"][0])
+    assert update["platform_backlog"] == [] and update["run_active"] is False
+
+
+def test_a_queue_that_gets_no_slot_goes_to_the_human_and_nothing_is_dropped(platform, answer,
+                                                                            monkeypatch):
+    """The only way out with work still queued: the human says stop, and it is kept."""
+    four = jobs("p1", "p2", "p3", "p4")
+    waiting = [dict(job, note="no free slot right now") for job in four]
+    platform(jobs=four, rounds=[([], [], waiting)])
+    monkeypatch.setattr(lab_platform, "SLOT_DEADLINE", 0)
+
+    payloads = answer("end")
+    update = run_platform(approved_artifacts=[PROGRAM_ARTIFACT])
+
+    assert payloads[0]["type"] == "platform_wait"
+    assert "4 queued, waiting for a slot" in payloads[0]["question"]
+    assert update["platform_backlog"] == waiting
+    assert update["approved_artifacts"] == []   # it travels as a job, never as an artifact
+    assert update["run_active"] is True         # which is what routes the next `done` back here
+    event = text_of(update["messages"][0])
+    assert "status: error" in event and "0 of 4 finished, 4 still to submit" in event
+    assert "p1.prog, p2.prog, p3.prog, p4.prog" in event
+    assert "no free slot right now" in event
+    assert "Do not rewrite them" in event
+
+
+def test_the_human_is_not_asked_about_the_same_slot_twice(platform, answer, monkeypatch):
+    """Told to keep waiting, the node waits on the long budget instead of asking again."""
+    one = jobs("p1")
+    waiting = [dict(job, note="no free slot right now") for job in one]
+    fake = platform(jobs=one,
+                    rounds=[([], [], waiting), ([], [], waiting), (refs_for("p1"), [], [])],
+                    polls=[finished_for("p1")])
+    monkeypatch.setattr(lab_platform, "SLOT_DEADLINE", 0)
+
+    payloads = answer("wait")
+    update = run_platform(approved_artifacts=[PROGRAM_ARTIFACT])
+
+    assert len(payloads) == 1                       # asked once, not once per pass
+    assert len(fake.submitted) == 3
+    assert "status: finished" in text_of(update["messages"][0])
+
+
+def test_re_entering_sends_the_backlog_and_nothing_else(platform):
+    """The regression: a job the platform had no room for comes back without a file change.
+
+    The approval gate cannot bring it back — it reads mtimes, and those were
+    baselined the moment the human approved. The backlog is the only way home.
+    """
+    waiting = jobs("p4", "p5")
+    fake = platform(rounds=[(refs_for("p4", "p5"), [], [])],
+                    polls=[finished_for("p4", "p5")])
+    update = lab_platform.lab_platform_node(
+        {"messages": [], "approved_artifacts": [], "platform_backlog": waiting})
+
+    assert fake.submitted == [waiting] and fake.asked == [[]]
+    assert "2 of 2 finished" in text_of(update["messages"][0])
+    assert update["platform_backlog"] == [] and update["run_active"] is False
+
+
+def test_a_fresh_approval_replaces_the_backlog_entry_for_the_same_file(platform):
+    """The human can approve a revised program while the old one still waits."""
+    old, new = jobs("p1")[0], dict(jobs("p1")[0], payload={"protocol": "revised"})
+    other = jobs("p2")[0]
+    assert lab_platform._merge([new], [old, other]) == [new, other]
+    assert lab_platform._merge([], [old, other]) == [old, other]
+
+
+def test_a_job_that_cannot_run_as_it_stands_is_not_kept(platform):
+    """A linter failure is the agent's to fix: keeping it would only refuse it again."""
+    fake = platform(jobs=jobs("bad"), rounds=[([], ["bad.prog: not submitted, linter says FAIL"], [])])
+    update = run_platform(approved_artifacts=[PROGRAM_ARTIFACT])
+
+    assert fake.submitted and update["platform_backlog"] == []
+    assert "status: error" in text_of(update["messages"][0])
+    assert update["run_active"] is True   # the error routes the agent back to fix it

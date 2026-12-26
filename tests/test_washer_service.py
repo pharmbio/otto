@@ -272,8 +272,9 @@ def test_the_sandbox_still_reaches_everything_else(service, output_root, closed_
 
 
 def test_submit_works_outside_the_sandbox(service, output_root):
-    refs, problems = washer_service.submit(washer_service.jobs_from([program("a.prog")]))
-    assert problems == [] and [r["id"] for r in refs] == ["run1"]
+    refs, problems, deferred = washer_service.submit(
+        washer_service.jobs_from([program("a.prog")]))
+    assert problems == [] and deferred == [] and [r["id"] for r in refs] == ["run1"]
 
 
 # ---------------------------------------------------------------------------- #
@@ -317,11 +318,14 @@ def test_a_run_header_the_service_would_reject_is_not_a_job(header):
 # The submit path
 # ---------------------------------------------------------------------------- #
 def test_submit_posts_the_approved_payload_once(service, output_root):
-    refs, problems = washer_service.submit(washer_service.jobs_from([program("wash_a.prog")]))
+    refs, problems, deferred = washer_service.submit(
+        washer_service.jobs_from([program("wash_a.prog")]))
 
-    assert problems == []
+    assert problems == [] and deferred == []
     assert refs == [{"label": "wash_a.prog", "id": "run1"}]
-    assert service.calls == [("POST", "/tests", PAYLOAD)]
+    # The free count is read first: the caller offers a queue again every few
+    # seconds, and a POST that can only come back 409 is a round trip for nothing.
+    assert service.calls == [("GET", "/capacity", None), ("POST", "/tests", PAYLOAD)]
 
 
 def test_submit_sends_the_approved_text_even_after_the_file_changed(service, output_root, tmp_path):
@@ -331,16 +335,19 @@ def test_submit_sends_the_approved_text_even_after_the_file_changed(service, out
     path.write_text(BAD_PROGRAM, encoding="utf-8")  # edited between approval and submission
 
     washer_service.submit(jobs)
-    assert service.calls[0][2]["protocol"] == SENT_PROGRAM      # approved text, not the edit
-    assert "99999" not in service.calls[0][2]["protocol"]       # BAD_PROGRAM never reached it
+    (posted,) = [body for method, _, body in service.calls if method == "POST"]
+    assert posted["protocol"] == SENT_PROGRAM      # approved text, not the edit
+    assert "99999" not in posted["protocol"]       # BAD_PROGRAM never reached it
 
 
 def test_submit_refuses_a_program_the_linter_fails(service, output_root):
     jobs = washer_service.jobs_from([program("bad.prog", BAD_PROGRAM)])
-    refs, problems = washer_service.submit(jobs)
+    refs, problems, deferred = washer_service.submit(jobs)
 
     assert refs == [] and service.calls == []
     assert len(problems) == 1 and "bad.prog" in problems[0] and "FAIL" in problems[0]
+    # Its bytes have to change, so it goes back to the agent, not into the backlog.
+    assert deferred == []
 
 
 def test_submit_refuses_a_program_with_a_value_the_lab_has_not_filled_in(service, output_root):
@@ -348,20 +355,75 @@ def test_submit_refuses_a_program_with_a_value_the_lab_has_not_filled_in(service
     jobs = washer_service.jobs_from([program("todo.prog", TODO_PROGRAM)])
     assert jobs, "a provisional program is still a job; it is the submission that stops"
 
-    refs, problems = washer_service.submit(jobs)
+    refs, problems, deferred = washer_service.submit(jobs)
     assert refs == [] and service.calls == []
     assert "todo.prog" in problems[0] and "PROVISIONAL" in problems[0]
     assert "input channel for PBS" in problems[0]
+    assert deferred == []
 
 
-def test_submit_reports_a_full_platform_and_still_tries_the_rest(service, output_root):
-    service.submit_responses = [(409, {"detail": "no free capacity"}), (201, {"run_id": "run2"})]
-    jobs = washer_service.jobs_from([program("a.prog"), program("b.prog")])
+def test_submit_hands_back_what_a_full_platform_would_not_take(service, output_root):
+    """A 409 is not a refusal to report and forget: the job comes back to be sent again.
 
-    refs, problems = washer_service.submit(jobs)
-    assert [r["label"] for r in refs] == ["b.prog"]
-    assert len(problems) == 1 and "a.prog" in problems[0] and "409" in problems[0]
+    Four programs of a seven-program round used to end here, counted as problems,
+    cleared with ``approved_artifacts``, and baselined as seen by the approval
+    gate — approved, never washed, and nothing on screen saying so.
+    """
+    service.submit_responses = [(201, {"run_id": "run1"}), (409, {"detail": "no free capacity"})]
+    jobs = washer_service.jobs_from([program("a.prog"), program("b.prog"), program("c.prog")])
+
+    refs, problems, deferred = washer_service.submit(jobs)
+    assert [r["label"] for r in refs] == ["a.prog"]
+    assert problems == []                       # nothing is wrong, and nothing is lost
+    assert [j["label"] for j in deferred] == ["b.prog", "c.prog"]
+    assert all("no free slot" in j["note"] for j in deferred)
+    # One pool for the whole service: full for b is full for c, so c is not asked.
     assert len([c for c in service.calls if c[0] == "POST"]) == 2
+
+
+def test_a_full_platform_is_not_posted_to_at_all(service, output_root):
+    """The caller offers a queue every few seconds, so a doomed POST is never sent.
+
+    It also keeps the journal readable: a line there means something went to the
+    washer, not that Otto asked whether it could.
+    """
+    service.capacity = {"max_parallel": 3, "active": 3, "free": 0}
+    refs, problems, deferred = washer_service.submit(
+        washer_service.jobs_from([program("a.prog"), program("b.prog")]))
+
+    assert refs == [] and problems == []
+    assert [j["label"] for j in deferred] == ["a.prog", "b.prog"]
+    assert [c[0] for c in service.calls] == ["GET"]      # one capacity read, no POST
+    assert journal() == []
+
+
+def test_the_free_count_is_read_once_for_the_whole_batch(service, output_root):
+    service.capacity = {"max_parallel": 3, "active": 1, "free": 2}
+    refs, _, deferred = washer_service.submit(
+        washer_service.jobs_from([program("a.prog"), program("b.prog"), program("c.prog")]))
+
+    assert [r["label"] for r in refs] == ["a.prog", "b.prog"]
+    assert [j["label"] for j in deferred] == ["c.prog"]
+    assert [c[0] for c in service.calls] == ["GET", "POST", "POST"]
+
+
+def test_a_deferred_job_keeps_the_text_that_was_approved(service, output_root):
+    service.submit_responses = [(409, {"detail": "no free capacity"})]
+    jobs = washer_service.jobs_from([program("a.prog")])
+
+    _, _, deferred = washer_service.submit(jobs)
+    assert deferred[0]["payload"] == jobs[0]["payload"]
+    assert deferred[0]["source"] == jobs[0]["source"]
+
+
+def test_submit_does_not_defer_a_request_the_service_refused_on_its_merits(service, output_root):
+    """A 422 is about this request, and sending it again changes nothing."""
+    service.submit_responses = [(422, {"detail": "n_washes too large"})]
+    refs, problems, deferred = washer_service.submit(
+        washer_service.jobs_from([program("a.prog")]))
+
+    assert refs == [] and deferred == []
+    assert "a.prog" in problems[0] and "422" in problems[0]
 
 
 def test_submit_stops_at_a_timeout_and_never_retries(service, output_root, monkeypatch):
@@ -370,11 +432,13 @@ def test_submit_stops_at_a_timeout_and_never_retries(service, output_root, monke
     service.delay = 1.5
     jobs = washer_service.jobs_from([program("a.prog"), program("b.prog")])
 
-    refs, problems = washer_service.submit(jobs)
+    refs, problems, deferred = washer_service.submit(jobs)
     assert refs == []
     assert len([c for c in service.calls if c[0] == "POST"]) == 1  # a once, b not at all
     assert "a.prog" in problems[0] and washer_service.UNKNOWN in problems[0]
-    assert "b.prog" in problems[1] and "not submitted" in problems[1]
+    # `a` may already be running, so it is never handed back to be sent again;
+    # `b` never left, so it is.
+    assert [j["label"] for j in deferred] == ["b.prog"]
 
 
 def test_submit_journals_the_attempt_before_it_posts(service, output_root, monkeypatch):
@@ -473,15 +537,20 @@ def test_describe_reports_the_free_slots(service) -> None:
     assert "3 free" in ws.describe(_jobs(2))
 
 
-def test_describe_warns_when_there_is_no_room(service) -> None:
-    """Four jobs, three slots: the fourth is refused, not queued."""
+def test_describe_says_a_batch_will_take_several_passes(service) -> None:
+    """Four jobs, three slots: the service takes three now and Otto holds the fourth.
+
+    The screen used to say the fourth would be refused, which was true of the
+    service and used to be true of the round. The node keeps it now, so what the
+    human needs to know is that the round comes in passes, not that an arm is lost.
+    """
     answer = ws.describe(_jobs(4))
-    assert "refused" in answer
-    assert "4" in answer and "3" in answer
+    assert "3 start now" in answer and "other 1 go in as those finish" in answer
+    assert "refused" not in answer
 
 
 def test_describe_is_quiet_when_everything_fits(service) -> None:
-    assert "refused" not in ws.describe(_jobs(3))
+    assert "start now" not in ws.describe(_jobs(3))
 
 
 def test_describe_works_without_the_service(closed_port, monkeypatch) -> None:
