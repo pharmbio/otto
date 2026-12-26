@@ -15,6 +15,13 @@ Two halves, kept apart on purpose:
   once the human approved the files (``agents/lab_platform.py``). ``submit``
   refuses to run inside the sandbox (``egress``), so no model output reaches it.
 
+The service runs three tests at a time and keeps no queue: a fourth is answered
+409 and simply does not happen. So ``submit`` separates the jobs that failed
+from the jobs that merely have to wait, and hands the second kind back
+(``deferred``) for the caller to send when a slot frees. A refusal reported and
+forgotten is an approved plate that never gets washed, with nothing anywhere
+saying so.
+
 What a run needs beyond the program — how often the program is applied, and
 after which washes the cells are imaged — the agent writes into the program as a
 comment line, which this module takes back out before posting, so the washer
@@ -140,6 +147,16 @@ class WasherNotFound(WasherError):
     """The service has no run under this id (404)."""
 
 
+class WasherNoCapacity(WasherError):
+    """Every slot is busy (409 on POST /tests): nothing was sent, and nothing is wrong.
+
+    The one refusal that time alone undoes. It is kept apart from the rest so
+    ``submit`` can hand the job back to the node to send again (``deferred``)
+    instead of dropping it, which is how four of a seven-program round used to
+    disappear between the approval and the report.
+    """
+
+
 class WasherTimeout(WasherError):
     """Sent, but no answer: it may or may not have been accepted."""
 
@@ -222,7 +239,11 @@ def jobs_from(approved: list[dict]) -> list[dict]:
         payload = _payload(str(entry.get("text") or ""))
         if payload is None:
             continue
-        jobs.append({"label": Path(str(entry.get("path") or "program.prog")).name, "payload": payload})
+        path = str(entry.get("path") or "program.prog")
+        # ``source`` is the artifact's own path: two programs of the same name in
+        # two folders share a label, and a backlog is matched against a new
+        # approval by this key, never by the label.
+        jobs.append({"label": Path(path).name, "source": path, "payload": payload})
     return jobs
 
 
@@ -261,10 +282,10 @@ def _free_slots() -> Optional[int]:
 def describe(jobs: list[dict]) -> str:
     """What submitting these jobs would mean, for the human about to approve them.
 
-    The approval screen is the last point where a human can see that a batch is
-    bigger than the platform will take. This service has no queue: a test
-    submitted with no free slot is refused, so the plate is simply never washed
-    and the round comes back with an arm missing.
+    The approval screen is where a human sees that a batch is bigger than the
+    platform will take. It no longer means an arm goes missing — the node holds
+    what does not fit and sends it as slots free — but it does mean the round
+    takes several passes, and the plates at the back wait in the hotel for them.
     """
     if not jobs:
         return ""
@@ -283,33 +304,43 @@ def describe(jobs: list[dict]) -> str:
         )
     if free is not None and len(jobs) > free:
         lines.append(
-            f"  {len(jobs) - free} of the {len(jobs)} would be refused: the service "
-            f"takes {free} more right now and does not queue the rest."
+            f"  {free} start now; the other {len(jobs) - free} go in as those finish. "
+            f"The service queues nothing, so Otto holds them and follows the whole batch."
         )
     return "\n".join(lines)
 
 
-def submit(jobs: list[dict]) -> tuple[list[dict], list[str]]:
-    """Start each job; return the runs the service accepted and what went wrong.
+def submit(jobs: list[dict]) -> tuple[list[dict], list[str], list[dict]]:
+    """Start each job; return what the service took, what went wrong, and what is left.
 
-    The payload is the text the human approved, not the file: an edit between
-    the approval and here cannot change what runs. Every attempt is written to
-    the journal *before* the request, so an answer that never came leaves a
-    record. An attempt without an answer stops the batch: the service has no way
-    to tell us whether it accepted the test, and sending it again could run the
-    plate twice. Only a program the linter passes is sent: PROVISIONAL means a
-    ``<TODO>`` is still in the text, and the washer would run it as written.
+    - ``refs``: the runs the service accepted.
+    - ``problems``: lines about the jobs that will not run as they are.
+    - ``deferred``: the jobs that were **never sent and need no edit** — the
+      platform was full, or the batch stopped before them. The caller sends them
+      again when a slot frees; each carries a ``note`` saying why it waited.
+
+    What is deliberately *not* deferred: a program the linter fails (its bytes
+    have to change, so it belongs back with the agent), a request the service
+    refused on its merits, and a submission that timed out — that one may have
+    been accepted, and the service has no run list to check against, so sending
+    it again could wash a plate twice.
+
+    The payload is the text the human approved, not the file: an edit between the
+    approval and here cannot change what runs. Every attempt that goes out is
+    written to the journal *before* the request, so an answer that never came
+    leaves a record.
     """
     if egress.in_sandbox():
         raise egress.PlatformBlocked(egress.MESSAGE)
 
     refs: list[dict] = []
     problems: list[str] = []
-    halted = False
+    deferred: list[dict] = []
+    halted = ""
     for job in jobs or []:
         label = str(job.get("label") or "program.prog")
         if halted:
-            problems.append(f"{label}: not submitted, the batch stopped at the entry before it")
+            deferred.append(_deferred(job, f"the batch stopped before it: {halted}"))
             continue
         payload = job["payload"]
         report = lint_prog(payload["protocol"])
@@ -333,24 +364,39 @@ def submit(jobs: list[dict]) -> tuple[list[dict], list[str]]:
         _journal(submission, state="in_flight")
         try:
             run_id = _post(payload)
+        except WasherNoCapacity as exc:
+            # Not a problem line: nothing is wrong and nothing is lost, the job
+            # simply has to wait. Repeating it on every pass of a long drain
+            # would bury the lines that do need reading.
+            _journal(submission, state="no_capacity", detail=str(exc))
+            deferred.append(_deferred(job, str(exc)))
+            # One pool for the whole service: full for this job is full for the
+            # next, so stop asking and let the rest wait with it.
+            halted = str(exc)
         except WasherTimeout as exc:
             _journal(submission, state=UNKNOWN, detail=str(exc))
             problems.append(
                 f"{label}: {UNKNOWN} — the service gave no answer ({exc}). It may have accepted the "
                 f"test: check before sending it again (submission {submission['submission_id']})"
             )
-            halted = True
+            halted = f"{label} got no answer"
         except WasherUnreachable as exc:
             _journal(submission, state="unreachable", detail=str(exc))
             problems.append(f"{label}: not submitted, {exc}")
-            halted = True
+            deferred.append(_deferred(job, str(exc)))
+            halted = str(exc)
         except WasherError as exc:
             _journal(submission, state="rejected", detail=str(exc))
             problems.append(f"{label}: refused ({exc})")
         else:
             _journal(submission, state="accepted", run_id=run_id)
             refs.append({"label": label, "id": run_id})
-    return refs, problems
+    return refs, problems, deferred
+
+
+def _deferred(job: dict, note: str) -> dict:
+    """The job as it goes back to the caller, carrying why it waited this time."""
+    return {**job, "note": note}
 
 
 def _lint_item(item: dict) -> str:
@@ -370,6 +416,10 @@ def _post(payload: dict) -> str:
         raise WasherTimeout(f"no answer from {NAME} within {TIMEOUT[1]} s") from exc
     except requests.RequestException as exc:
         raise WasherUnreachable(f"{NAME} not reachable at {url}: {exc}") from exc
+    if response.status_code == 409:
+        # The only 409 POST /tests gives: every slot is busy. The service has no
+        # queue, so the job is not lost here, it is simply not started yet.
+        raise WasherNoCapacity(f"{NAME} has no free slot right now: {_detail(response)}")
     if response.status_code >= 400:
         raise WasherError(f"{NAME} answered {response.status_code}: {_detail(response)}")
     return str(response.json()["run_id"])

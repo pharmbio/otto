@@ -24,6 +24,7 @@ on real hardware.
 [When to ask at all](#-when-the-agent-should-ask-at-all) · [The service API](#-the-service-api-surface) ·
 [The read path](#-the-read-path) · [The three locks](#-the-three-locks-on-the-submit-path) ·
 [From `.prog` to a wash test](#-from-a-prog-file-to-a-wash-test) · [The submit path](#-the-submit-path-end-to-end) ·
+[A batch bigger than the platform](#-a-batch-bigger-than-the-platform) ·
 [Run lifecycle](#-the-lifecycle-of-one-run) · [What comes back](#-what-comes-back-to-the-agent) ·
 [The journal](#-the-submission-journal) · [Replacing the service](#-replacing-the-service) ·
 [What survives](#-what-survives) · [Where each rule lives](#-where-each-rule-lives)
@@ -438,7 +439,7 @@ What the screen carries, and why each part is there:
 | each file's path and kind               | `changed_artifacts`               | what is being approved                                                                                                                                                   |
 | a process file's validator layers       | `process_validate`                | parse, static checks, then a real schedule. It stops at the first failure, so a broken file shows fewer lines and `ALL LAYERS PASSED` appears only when all three passed |
 | a program's linter verdict and duration | `prog_lint`                       | `[PASS] linter, ~98 s per plate`                                                                                                                                         |
-| a note from the platform                | the adapter's optional `describe` | what approving would *do* — e.g. "2 wash tests, 1 free now… 1 of the 2 would be refused"                                                                                 |
+| a note from the platform                | the adapter's optional `describe` | what approving would *do* — e.g. "2 wash tests, 1 free now… 1 start now; the other 1 go in as those finish"                                                                                 |
 
 
 Three mechanics behind it:
@@ -738,20 +739,24 @@ sequenceDiagram
         svc-->>adapter: 201 {run_id}
         adapter->>adapter: 📝 Journal "accepted"
         svc->>washer: Install program, run the test
-        loop ⏰ Every 5 s, up to 15 min
+        loop ⏰ Every 5 s until it ends
             adapter->>svc: GET /tests/{run_id}
             svc-->>adapter: {status}
         end
         adapter->>svc: GET /tests/{run_id}/result
         svc-->>adapter: {images: [...]}
-    else ❌ Refused (409 full, 422 invalid)
+    else 🕒 Platform full (409)
+        svc-->>adapter: 409 no free capacity
+        adapter->>adapter: 📝 Journal "no_capacity", defer this job and the rest
+    else ❌ Refused on its merits (422)
         svc-->>adapter: 4xx {detail}
         adapter->>adapter: 📝 Journal "rejected"
     else ⚠️ No answer within 30 s
         adapter->>adapter: 📝 Journal "unknown", stop the batch
     end
 
-    adapter-->>graph_nodes: refs + problems
+    adapter-->>graph_nodes: refs + problems + deferred
+    Note over graph_nodes: 🔁 A deferred job goes in as each run ends — see the next section
     graph_nodes-->>human: 📤 [Lab platform] message to the agent
 ```
 
@@ -763,23 +768,142 @@ Four properties of this sequence are deliberate:
    regardless, so it is treated as not deployable.
 3. **The journal is written before the request, not after.** An answer that never comes
    still leaves a record.
-4. **Submitting clears `approved_artifacts`.** Re-entering the node can never send the
-   same job twice.
+4. **Submitting takes the job out of the list it came from.** `approved_artifacts` is
+   cleared on every exit, and a job the service accepted is gone from the backlog before
+   the next pass can see it, so re-entering the node cannot send the same job twice.
 
 ### What the human sees before approving
 
-`describe(jobs)` is an **optional** seventh name on the adapter contract, and it exists for
-one reason: the approval screen is the last moment a person can notice that a batch is
-bigger than the platform will take. This service holds **no queue** — a test submitted with
-no free slot is refused outright and nothing retries it, so a round would come back with an
-arm silently missing.
+`describe(jobs)` is an **optional** seventh name on the adapter contract, and it exists so
+the approval screen can say that a batch is bigger than the platform will take. The node
+holds what does not fit (next section), so no arm is lost — but the round arrives in
+passes, and the plates at the back of it wait in the hotel for their turn.
 
 ```
 BlueWasher interface service: 2 wash tests, 1 free now.
   washopt_r2_800.prog: 4 washes, coverage checks 2
   washopt_r2_1200.prog: 4 washes, coverage checks 2
-  1 of the 2 would be refused: the service takes 1 more right now and does not queue the rest.
+  1 start now; the other 1 go in as those finish. The service queues nothing, so Otto
+  holds them and follows the whole batch.
 ```
+
+---
+
+## 🧺 A batch bigger than the platform
+
+The washer runs **three** tests at a time and keeps no queue at all. Approve *n* arms and
+the service takes three and answers `409 no free capacity` to the other *n* − 3. **The node
+is the queue.** It submits what fits, follows those runs, feeds the rest in as slots free,
+and keeps anything still unsent so a later visit can send it.
+
+Nothing else can keep it. The approval gate compares file mtimes against
+`artifact_snapshot`, and that baseline is stamped the moment the human approves — so an
+approved job dropped in this node is a plate that never gets washed, with nothing on
+screen to say so.
+
+The one fact that makes sending it again safe is in the service, not in Otto: `POST /tests`
+raises the 409 *before* it stores the run and enqueues it (`app.py:55`). A 409 therefore
+proves nothing started, which is what separates a job worth sending again from one that is
+not.
+
+### Where an unsubmitted job lives
+
+One place: **`platform_backlog`**, a plain list in `AgentGraphState`. Plain means LangGraph
+*replaces* it on every write — no reducer, no appending — so the value after each exit from
+the node is the complete current list of jobs still owed a slot. It holds the text frozen
+at approval, so whatever eventually reaches the washer is the bytes the human approved,
+however long it waited and whatever happened to the file meanwhile.
+
+### What decides a job goes back into it
+
+`submit` sorts every job into exactly one of these, and that classification *is* the
+control:
+
+| Outcome                                             | Goes to                  | Sent again? | Why                                                                  |
+| --------------------------------------------------- | ------------------------ | ----------- | -------------------------------------------------------------------- |
+| `201` with a run id                                 | `refs`                   | no          | it is running                                                        |
+| `409`, or never attempted because the batch stopped | **`deferred` → backlog** | **yes**     | the service proved nothing started                                   |
+| linter `FAIL` / `PROVISIONAL`, or `422`             | `problems`               | no          | the bytes have to change first, so it belongs back with the agent    |
+| no answer within 30 s                               | `problems`               | **no**      | it may already be running, and there is no run list to check against |
+
+A job is handed back only when the adapter can prove nothing started. That is the whole
+safety rule, and it is why a lost answer is the one case deliberately *dropped* rather than
+retried — the same reasoning as [Why `unknown` stops everything](#why-unknown-stops-everything).
+
+### What sends it again
+
+Two triggers, both driven by state rather than by anything the agent decides:
+
+```mermaid
+flowchart TB
+    accTitle: How An Unsubmitted Job Finds Its Way Back
+    accDescr: submit sorts each job into accepted, kept or dropped. A kept job goes to platform_backlog, which keeps run_active set, so the agent's next done exit line routes through the router back into the platform node and the job is offered again.
+
+    job["📄 Approved job"] --> submit{{"⚙️ submit(jobs)"}}
+
+    submit -->|"✅ 201 run_id"| refs["🏃 Followed to the end"]
+    submit -->|"🕒 409, or never attempted"| keep["🧺 platform_backlog"]
+    submit -->|"❌ linter FAIL, 422"| drop["🛑 problems — the agent changes it"]
+    submit -->|"⚠️ no answer"| hold["🛑 problems — a human checks the washer"]
+
+    refs --> ends["🏁 That run ends"]
+    ends -->|"⏱️ a slot just freed — same node visit"| submit
+
+    keep --> active["🚩 run_active stays True"]
+    active -->|"the agent's next HANDOFF: done"| route["🔀 _route_after_lab → lab_platform"]
+    route --> submit
+
+    classDef keepc fill:#fef9c3,stroke:#ca8a04,stroke-width:2px,color:#713f12
+    classDef stop fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#7f1d1d
+    classDef ok fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+
+    class keep,active keepc
+    class drop,hold stop
+    class refs ok
+```
+
+- **Inside one node visit**, the backlog is offered again **only when a run has just
+  ended**, because that is the only moment this service has room it did not have before.
+  Asking on every poll would be one refusal every 5 s, and the report would be mostly
+  refusals. Seven programs therefore go in over three passes and come back as one event:
+  `runs: 7 of 7 finished`.
+- **Across visits**, a non-empty backlog keeps `run_active` set, and `run_active` is what
+  routes the agent's next `HANDOFF: done` to `lab_platform` instead of to `END`. The agent
+  does not choose to resubmit and cannot; the router sends it there because the state says
+  something is owed. If the agent also wrote a new file in that turn, the approval gate
+  wins the route — and the backlog then travels with the newly approved batch, since the
+  node merges the two.
+
+### What stops it going twice
+
+Three independent locks, in the same spirit as the [three locks on the submit
+path](#-the-three-locks-on-the-submit-path):
+
+| Lock | Where | What it does |
+| --- | --- | --- |
+| **1. The list is reassigned, not appended to** | `backlog = adapter.submit(backlog)[2]` | a job the service accepted is out of the list before the next feed can see it |
+| **2. `approved_artifacts` is always cleared** | `_done` | the artifacts can never re-enter as jobs; the backlog is the single carrier, so exactly one copy of each pending job exists in the state |
+| **3. A re-approval replaces, never duplicates** | `_merge`, keyed on the artifact's `source` path | approving a revised program swaps it for its backlog entry rather than queueing beside it — and the path, not the file name, is the key, so two programs called `wash.prog` in two folders stay apart |
+
+### How it ends
+
+The backlog empties → `run_active` goes false → the next `done` routes to `END`. Nothing
+else clears it. If the human ends the turn with jobs still waiting, they stay in the
+checkpoint and the conversation's next `done` picks them up.
+
+### What this does not control
+
+- **No retry cap.** While the platform stays full, every agent turn that ends in `done`
+  costs one more attempt. `CallLimitMiddleware` and `RECURSION_LIMIT` bound it inside an
+  activation, and the event text tells the agent to ask the human rather than keep trying,
+  but nothing enforces that.
+- **No expiry.** A program approved on Monday can reach the washer on Friday. The approval
+  is still valid by the state's logic; whether it is still valid in the lab is a question
+  the state cannot answer.
+- **Slots held by someone else.** If the platform is full because mock Chris holds the
+  slots and none of Otto's runs are in flight, the node reports and hands back rather than
+  blocking the turn on something it cannot observe. The backlog survives; the next `done`
+  tries again.
 
 ---
 
@@ -788,12 +912,13 @@ BlueWasher interface service: 2 wash tests, 1 free now.
 ```mermaid
 stateDiagram-v2
     accTitle: Wash Run Lifecycle As Otto Sees It
-    accDescr: A submission is either accepted, refused, lost without an answer, or never sent, and an accepted run then waits, runs, and ends finished, failed or forgotten.
+    accDescr: A submission is either accepted, deferred because the platform is full, refused on its merits, lost without an answer, or never sent. A deferred submission is offered again; an accepted run waits, runs, and ends finished, failed or forgotten.
 
     [*] --> Submitting: 🚀 POST /tests
 
     Submitting --> Accepted: ✅ 201 run_id
-    Submitting --> Refused: ❌ 409 full or 422 invalid
+    Submitting --> Deferred: 🕒 409 the platform is full
+    Submitting --> Refused: ❌ 422 invalid, or the linter stopped it
     Submitting --> NotSent: 🔌 No connection
     Submitting --> Unknown: ⚠️ No answer in 30 s
 
@@ -807,9 +932,15 @@ stateDiagram-v2
     }
 
     Accepted --> [*]: 🏁 One platform event
-    Refused --> [*]: 🏁 Reported in note
-    NotSent --> [*]: 🏁 Reported in note
+    Deferred --> Submitting: 🔁 A run ends, or the agent finishes again
+    NotSent --> Submitting: 🔁 Same — nothing left, so it is safe to send
+    Refused --> [*]: 🏁 Reported in note; its bytes have to change
     Unknown --> [*]: 🏁 Reported in note, batch stopped
+
+    note right of Deferred
+        🕒 The 409 is raised before the run is stored,
+        so nothing started: kept in platform_backlog
+    end note
 
     note right of Unknown
         ⚠️ Never resubmitted automatically
@@ -847,7 +978,7 @@ into the chat is a request and not an event.
 | `process`         | the program labels submitted                                             |
 | `device_response` | the failed runs, one line each (error only)                              |
 | `results`         | the finished runs, one line each                                         |
-| `note`            | entries that never started: refused, stopped by the linter, or `unknown` |
+| `note`            | entries that never started: refused, stopped by the linter, or `unknown` — plus the jobs still waiting for a slot, and what not to do about them |
 
 A finished round with one failure looks like this:
 
@@ -897,7 +1028,8 @@ written **before** the request goes out. It is the only record that survives a l
 | --- | --- |
 | `in_flight` | written before the POST; a line with no follow-up means the process died mid-request |
 | `accepted` | the service returned a `run_id` |
-| `rejected` | the service answered 4xx/5xx; the batch continues with the next job |
+| `no_capacity` | the platform was full, so nothing was sent; the job is kept in `platform_backlog` and the rest of that pass waits with it |
+| `rejected` | the service answered 4xx/5xx on this request's merits; the batch continues with the next job |
 | `unreachable` | no connection was made, so nothing was sent; the batch stops |
 | `unknown` | sent, no answer; it may or may not have been accepted. **The batch stops** |
 
@@ -929,8 +1061,8 @@ A replacement is a plain module with six names, plus one optional:
 | `NAME`                            | what to call the service in a message                                                          |
 | `PENDING` / `FINISHED` / `FAILED` | the run states `poll` reports                                                                  |
 | `address()`                       | `(host, port)` the sandbox may not reach, or `None`                                            |
-| `jobs_from(approved)`             | `[{"label": str, "payload": ...}]`; `[]` means "nothing here is mine", and the human stands in |
-| `submit(jobs)`                    | `([{"label", "id"}], [problem lines])` — the only place a run starts                           |
+| `jobs_from(approved)`             | `[{"label", "source", "payload"}]`; `[]` means "nothing here is mine", and the human stands in |
+| `submit(jobs)`                    | `([{"label", "id"}], [problem lines], [jobs it did not send])` — the only place a run starts   |
 | `poll(refs)`                      | `[{**ref, "state": ..., "detail": str}]`                                                       |
 | `describe(jobs)` *(optional)*     | what approving this batch would mean, for the approval screen                                  |
 
@@ -946,7 +1078,7 @@ pass through the checkpointer. Swapping the import changes the service **and** t
 | --- | --- | --- |
 | messages, approvals, refs | `persistence/agent_checkpoints.sqlite`, `thread_id == conversation_id` | ✅ |
 | a pending `interrupt` | the same checkpoint | ✅ — `/resume` reopens the same question |
-| `run_active`, `approved_artifacts`, `artifact_snapshot` | graph state | ✅ |
+| `run_active`, `approved_artifacts`, `artifact_snapshot`, `platform_backlog` | graph state | ✅ |
 | the hidden part of the history | `outputs/<conversation_id>/work_log.ipynb` | ✅ |
 | the submission record | `outputs/<conversation_id>/washer_submissions.jsonl` | ✅ |
 | "don't ask again" for a tool | the CLI object | ❌ by design |

@@ -174,7 +174,8 @@ def test_approved_program_reaches_the_platform(scripted_app, output_root, monkey
     program = "# washer-run: n_washes=2 coverage_checks=1\nrackhome\n"
     sent: list[list[dict]] = []
     monkeypatch.setattr(washer_service, "submit",
-                        lambda jobs: (sent.append(jobs) or ([{"label": jobs[0]["label"], "id": "run1"}], [])))
+                        lambda jobs: (sent.append(jobs)
+                                      or ([{"label": jobs[0]["label"], "id": "run1"}], [], [])))
     monkeypatch.setattr(washer_service, "poll",
                         lambda refs: [{**refs[0], "state": "finished", "detail": "no coverage images"}])
 
@@ -187,14 +188,72 @@ def test_approved_program_reaches_the_platform(scripted_app, output_root, monkey
     events = run(resume="approve")
 
     # The run header is Otto's own metadata and is stripped before sending.
-    assert sent == [[{"label": "wash_a.prog", "payload": {
-        "protocol": "rackhome\n", "n_washes": 2, "coverage_checks": [1]}}]]
+    (batch,) = sent
+    (job,) = batch
+    assert job["label"] == "wash_a.prog"
+    assert job["source"].endswith("protocol_designs/wash_a.prog")
+    assert job["payload"] == {"protocol": "rackhome\n", "n_washes": 2, "coverage_checks": [1]}
     assert [e["kind"] for e in events if e["type"] == "user"] == [PLATFORM]
     state = values(app)
     assert state["run_active"] is False and state["approved_artifacts"] == []
     assert state["platform_event"]["status"] == "finished"
     assert "wash_a.prog (run1)" in state["platform_event"]["results"]
     assert pending(app) == ()
+
+
+def test_a_program_the_platform_had_no_room_for_goes_again_without_a_rewrite(
+        scripted_app, output_root, monkeypatch):
+    """The regression, through the compiled graph: two approved, one slot.
+
+    The approval gate reads file mtimes and baselines them the moment the human
+    approves, so the program the service would not take cannot come back that
+    way — and it used to go nowhere else. Now it waits in ``platform_backlog``
+    and the agent's next ``done`` carries it to the platform, with the file
+    untouched and nobody approving it twice.
+    """
+    from core.platform import washer_service
+
+    header = "# washer-run: n_washes=2 coverage_checks=1\n"
+    sent: list[list[dict]] = []
+
+    def submit(batch):
+        sent.append(batch)
+        if len(sent) == 1:   # one slot free: the first goes in, the second waits
+            return ([{"label": batch[0]["label"], "id": "run1"}], [],
+                    [dict(job, note="no free slot right now") for job in batch[1:]])
+        return ([{"label": job["label"], "id": "run2"} for job in batch], [], [])
+
+    monkeypatch.setattr(washer_service, "submit", submit)
+    monkeypatch.setattr(washer_service, "poll", lambda refs: [
+        {**ref, "state": "finished", "detail": "finished with no coverage images"}
+        for ref in refs])
+
+    app, _ = scripted_app([
+        py("w1", "\n".join(
+            f"prepare_output_path('protocol_designs/{name}.prog')"
+            f".write_text({header + 'rackhome'!r})" for name in ("wash_a", "wash_b"))),
+        done("Two programs written, one per arm."),
+        done("wash_a ran; wash_b is still waiting for a slot."),
+        done("Both arms have run."),
+    ])
+    run("Wash these two plates.")
+    mtimes = {p.name: p.stat().st_mtime_ns
+              for p in (output_root / CONV / "protocol_designs").glob("*.prog")}
+    run(resume="approve")
+
+    # `changed_artifacts` hands them over newest first, so wash_b leads.
+    assert [[job["label"] for job in batch] for batch in sent] == [
+        ["wash_b.prog", "wash_a.prog"],   # both approved, the platform took one
+        ["wash_a.prog"],                  # the next visit sends what was left
+    ]
+    state = values(app)
+    assert state["platform_backlog"] == [] and state["run_active"] is False
+    assert state["approved_artifacts"] == []
+    # Nothing was rewritten and nothing was approved a second time: one approval
+    # pause for the pair, and both files as the human saw them.
+    assert pending(app) == ()
+    assert mtimes == {p.name: p.stat().st_mtime_ns
+                      for p in (output_root / CONV / "protocol_designs").glob("*.prog")}
 
 
 def test_build_only_goes_to_approval(scripted_app, process_dir):

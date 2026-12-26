@@ -21,7 +21,11 @@ approve. ``lab_platform`` runs what the approved files say on the service behind
 ``core/platform/active.py``, and asks the human for the rest. ``run_active`` (set at approval, cleared when the run finishes or ends)
 covers a step error the agent answered with operator instructions only: no file
 changed, the run is still paused at the step, so ``done`` goes back to the
-platform.
+platform. It covers one more thing: a batch bigger than the platform. What the
+service had no room for waits in ``platform_backlog`` and keeps ``run_active``
+set, because the approval gate reads file mtimes and those were baselined when
+the human approved — ``done`` is the only way back to an approved job that was
+never sent.
 """
 
 from __future__ import annotations
@@ -53,6 +57,7 @@ class AgentGraphState(TypedDict, total=False):
     approved_process: Optional[str]  # the process file approved for the run
     approved_artifacts: list[dict]   # the approved files' frozen text, for the platform
     platform_refs: list[dict]        # the runs the platform accepted and we follow
+    platform_backlog: list[dict]     # approved jobs the platform had no room for yet
     run_active: bool               # approved and not yet finished / ended
     artifact_snapshot: Optional[dict[str, int]]  # artifacts.snapshot() baseline
     platform_event: Optional[dict[str, Any]]     # the last PlatformEvent, as a dict
