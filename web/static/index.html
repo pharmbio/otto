@@ -23,6 +23,13 @@
   </div>
   <div class="spacer"></div>
   <div class="meta" id="topmeta"></div>
+  <!-- What is answering, and how hard it is thinking: the two facts about the
+       machine that change what comes back. -->
+  <div class="engine">
+    <span class="model" id="hdr-model">—</span>
+    <select id="hdr-thinking" aria-label="How hard the model thinks"
+            title="How hard the model thinks. The default is in .env; a choice here holds until Otto restarts."></select>
+  </div>
   <button class="icon-btn" id="theme-btn" title="Light or dark">Dark</button>
   <button class="icon-btn" id="setup-btn">Setup</button>
 </header>
@@ -105,17 +112,6 @@
 
 </main>
 
-<!-- The instrument's readout: what the machine is doing, and on what. -->
-<footer class="statusbar">
-  <div class="field"><b id="sb-state">idle</b><span>state</span></div>
-  <div class="field"><b id="sb-task">—</b><span>task</span></div>
-  <div class="field"><b id="sb-steps">0</b><span>tool calls</span></div>
-  <div class="field"><b id="sb-files">0</b><span>files of this task</span></div>
-  <div class="spacer"></div>
-  <div class="field"><select id="sb-thinking" title="How hard the model thinks. The default is in .env; a choice here holds until Otto restarts."></select><span>thinking</span></div>
-  <div class="field wide"><b id="sb-platform">—</b><span>lab platform</span></div>
-  <div class="field wide"><b id="sb-model">—</b><span>model</span></div>
-</footer>
 
 <dialog id="dialog"></dialog>
 <script type="module" src="/static/app.js"></script>

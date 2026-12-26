@@ -66,8 +66,7 @@ function goTask(id) {
 function paintTopMeta() {
   const host = clear($("topmeta"));
   if (!state.app) return;
-  // The model and the platform live in the status bar; up here only what is
-  // wrong or busy earns the space.
+  // Beside the engine group: only what is wrong or busy earns the space.
   if (!state.app.api_key_set) {
     host.append(el("span", { class: "chip warn", text: "no API key" }));
   }
@@ -81,21 +80,19 @@ function paintTopMeta() {
   }
 }
 
-/* The status bar reads like Maestro's footer: the value, and under it what the
- * value is. Everything in it is already known to the page; it just says so. */
-function paintStatus() {
-  const words = { idle: "idle", running: "working", waiting: "needs you" };
-  const field = (id) => $(id).parentElement;
-  $("sb-state").textContent = words[state.runState] || state.runState;
-  field("sb-state").classList.toggle("live", state.runState === "running");
-  field("sb-state").classList.toggle("alert", state.runState === "waiting");
-  $("sb-task").textContent = state.taskId || "—";
-  $("sb-steps").textContent = String(state.steps);
-  if (state.app) {
-    $("sb-model").textContent = state.app.model || "—";
-    $("sb-platform").textContent = state.app.platform?.name || "—";
-    paintThinking();
-  }
+/* What is answering, in the header. The rest of what the status bar used to
+ * carry is already on the page where it belongs: whether a turn is running is
+ * in the activity bar and the task row, the task's id heads the transcript,
+ * and the file count is in the pane that lists them. */
+function paintEngine() {
+  if (!state.app) return;
+  // The service name, not the path it came by: "Qwen/Qwen3.8-27B" reads as one
+  // thing and the org prefix is the same for every model the lab has.
+  const model = state.app.model || "—";
+  const node = $("hdr-model");
+  node.textContent = model.includes("/") ? model.split("/").pop() : model;
+  node.title = model;
+  paintThinking();
 }
 
 /* How hard the model thinks. The default is in .env and the lab sets it there;
@@ -107,12 +104,14 @@ const THINKING_WORDS = { off: "off", on: "on · default", low: "on · low",
 
 function paintThinking() {
   const reasoning = state.app?.reasoning;
-  const node = $("sb-thinking");
+  const node = $("hdr-thinking");
   if (!reasoning) return;
+  // A select is as wide as its widest option, and this one sits in the header
+  // beside two buttons, so the longest label is kept short on purpose.
   const fromFile = reasoning.env_error
-    ? "from .env (unreadable)"
-    : `from .env (${THINKING_WORDS[reasoning.env_choice] || reasoning.env_choice})`;
-  // paintStatus runs on every event of a turn. Rebuilding the list each time
+    ? ".env unreadable"
+    : `.env: ${THINKING_WORDS[reasoning.env_choice] || reasoning.env_choice}`;
+  // paintEngine runs on every event of a turn. Rebuilding the list each time
   // would shut the menu in the hand of whoever just opened it, so the options
   // are rebuilt only when they would read differently.
   const shape = `${(reasoning.options || []).join(",")}|${fromFile}`;
@@ -160,7 +159,7 @@ function paintRunState() {
   document.title = state.runState === "waiting" ? "Needs you · Otto" : "Otto";
   $("favicon").href = state.runState === "waiting"
     ? "/static/favicon-alert.svg" : "/static/favicon.svg";
-  paintStatus();
+  paintEngine();
 }
 
 /* ------------------------------------------------------------------ tasks -- */
@@ -222,7 +221,7 @@ function applyEvent(event) {
     return;
   }
   if (event.type === "ping") return;
-  if (event.type === "tool_call") { state.steps += 1; paintStatus(); }
+  if (event.type === "tool_call") state.steps += 1;
   if (event.type === "gate") {
     state.gate = event.gate;
     state.runState = "waiting";
@@ -300,9 +299,7 @@ async function loadTaskFiles() {
       onOpenDir: (rel) => openFolder(state.scope.root, rel),
       onOpenFile: (item) => openPreview(item.root, item.rel),
     });
-    $("sb-files").textContent = String((listing.files || []).length + (listing.dirs || []).length);
   } catch (error) {
-    $("sb-files").textContent = "0";
     clear($("crumbs"));
     clear(host).append(el("div", { class: "empty" }, [
       el("strong", { text: "No files yet" }),
@@ -640,7 +637,7 @@ function wire() {
   });
 
   $("setup-btn").addEventListener("click", openSetup);
-  $("sb-thinking").addEventListener("change", (event) => chooseThinking(event.target.value));
+  $("hdr-thinking").addEventListener("change", (event) => chooseThinking(event.target.value));
   $("theme-btn").addEventListener("click", () => {
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = next;

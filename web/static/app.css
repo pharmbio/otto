@@ -190,7 +190,7 @@ a { color: var(--accent); }
 
 /* the one small-label style, used by every panel title and field caption */
 .cap, .pane-head, .block-label, .step-detail .cap, .nb-cell > .cap,
-.statusbar .field span, .gate .kind, .empty strong, .drawer h3, .lint h4 {
+.gate .kind, .empty strong, .drawer h3, .lint h4 {
   font-family: var(--text);
   font-size: 11.5px;
   letter-spacing: 0;
@@ -230,6 +230,55 @@ a { color: var(--accent); }
 
 .topbar .meta { display: flex; align-items: center; gap: 10px; padding-right: 10px; }
 .topbar .meta:empty { display: none; }
+
+/* What is answering, and how hard it thinks. Two facts, not a readout: the
+ * model name is something you check, the level is something you set, and they
+ * sit together because the second is only meaningful about the first. A rule
+ * to their left separates them from the task's own chips without a box. */
+.engine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  align-self: center;
+  padding: 0 12px;
+  margin-right: 4px;
+  border-left: 1px solid var(--line);
+}
+
+.engine .model {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ink-2);
+  max-width: 22ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Quiet until you reach for it, and accented while the level is yours rather
+ * than what .env said: the one verdict the header carries. */
+.engine select {
+  /* A select is laid out to its widest option, which would leave the chosen
+   * value stranded far from the chevron; the cap closes that gap, and the
+   * native menu still shows every label in full. */
+  max-width: 17ch;
+  text-overflow: ellipsis;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  color: var(--ink-2);
+  font-family: var(--text);
+  font-size: 11.5px;
+  padding: 2px 4px;
+  margin: 0 -4px;
+  cursor: pointer;
+  transition: color var(--dur-micro) ease, border-color var(--dur-micro) ease,
+              background-color var(--dur-micro) ease;
+}
+
+.engine select:hover { color: var(--ink); border-color: var(--line-firm); background: var(--surface); }
+.engine select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.engine select[data-chosen="true"] { color: var(--accent); }
 
 .icon-btn {
   align-self: center;
@@ -1100,54 +1149,6 @@ table.args pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-
 
 .preview-body.pad-0 { padding: 0; }
 
-/* ------------------------------------------------------------ statusbar -- */
-.statusbar {
-  flex: none;
-  display: flex;
-  align-items: stretch;
-  height: 30px;
-  background: var(--surface-3);
-  border-top: 1px solid var(--line);
-  font-family: var(--mono);
-  overflow: hidden;
-}
-
-.statusbar .field {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  padding: 0 13px;
-  border-right: 1px solid var(--line);
-  white-space: nowrap;
-  align-self: center;
-}
-
-.statusbar .field b { font-size: 12px; font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; }
-.statusbar .field span { color: var(--ink-2); }
-.statusbar .field.wide b { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; }
-.statusbar .spacer { flex: 1; }
-
-/* The one control down here: it reads as a value like the rest of the bar, and
- * turns into a control under the pointer. Blue while it is a choice of the
- * person at the keyboard rather than what .env said. */
-.statusbar select {
-  background: none;
-  border: 1px solid transparent;
-  border-radius: var(--radius);
-  color: var(--ink);
-  font-size: 12px;
-  padding: 1px 4px;
-  margin: 0 -4px;
-  cursor: pointer;
-}
-
-.statusbar select:hover { border-color: var(--line-firm); background: var(--surface); }
-.statusbar select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.statusbar select[data-chosen="true"] { color: var(--accent); }
-.statusbar .field:last-child { border-right: none; }
-.statusbar .field.live b { color: var(--live); }
-.statusbar .field.alert b { color: var(--warn); }
-
 /* -------------------------------------------------------------- dialogs -- */
 dialog {
   border: none;
@@ -1216,13 +1217,12 @@ dialog input[type="file"] { font-size: 13px; }
      way back, so the columns tighten instead and the boundaries are there to
      pull when a job needs more of one than the other. */
   :root { --rail-w: 190px; --side-w: 300px; }
-  .statusbar .field.wide:not(:last-child) { display: none; }
 }
 
 @media (max-width: 860px) {
   :root { --rail-w: 164px; --side-w: 260px; }
-  .statusbar .field { padding: 0 9px; }
-  .statusbar .field.wide { display: none; }
+  /* the engine's name goes before its control does: the control stays usable */
+  .engine .model { display: none; }
 }
 
 /* stopping a running turn is the one header action that needs to be found fast */
