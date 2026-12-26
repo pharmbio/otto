@@ -37,6 +37,11 @@ services:
       # The BlueWasher interface service as seen from inside the container.
       # Default: the service running on the host machine.
       WASHER_SERVICE_URL: ${WASHER_SERVICE_URL:-http://host.docker.internal:8100}
+      # The simulated cage2's GUI, where the coverage numbers of a simulated run are and
+      # nowhere else (core/platform/sim_readout.py). Both of these have to be named: a bare
+      # localhost here is the container's own, so leaving this out does not fail loudly - the
+      # run submits and finishes, and only its numbers go missing.
+      WASHER_SIM_GUI_URL: ${WASHER_SIM_GUI_URL:-http://host.docker.internal:8050}
     volumes:
       # Everything the agent writes or the lab reads stays on the host, so the
       # work survives `docker compose down` and the orchestrator can see it.
