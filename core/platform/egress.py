@@ -23,7 +23,7 @@ from __future__ import annotations
 import socket
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Iterator, Optional
+from typing import Iterator
 
 # The sentence a refusal carries, so the model reads why rather than a socket error.
 BLOCKED_HINT = "the lab platform is not reachable from python_executor"
@@ -89,21 +89,28 @@ def _addresses(host: str, port: int) -> frozenset:
     return _resolved[key]
 
 
-def _platform_address() -> Optional[tuple[str, int]]:
-    """The active adapter's address; imported here to keep the module one-way."""
+def _platform_addresses() -> list[tuple[str, int]]:
+    """Every address the active adapter claims; imported here to keep the module one-way.
+
+    ``addresses()`` is the optional form, for an adapter whose service is reachable at more
+    than one of them — the washer's is, because the simulation's GUI answers on a port of its
+    own and is no more read-only than the service. An adapter with only ``address()`` is
+    unchanged.
+    """
     try:
         from core.platform.active import adapter
 
-        return adapter.address()
+        found = getattr(adapter, "addresses", None)
+        return list(found()) if found else [one for one in (adapter.address(),) if one]
     except Exception:  # pragma: no cover - a half-configured adapter guards nothing
-        return None
+        return []
 
 
 def _is_platform(address: object) -> bool:
     if not isinstance(address, tuple) or len(address) < 2:
         return False  # a unix socket is not the platform
-    wanted = _platform_address()
-    return bool(wanted) and tuple(address[:2]) in _addresses(*wanted)
+    here = tuple(address[:2])
+    return any(here in _addresses(*wanted) for wanted in _platform_addresses())
 
 
 _real_connect = socket.socket.connect

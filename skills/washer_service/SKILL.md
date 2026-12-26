@@ -29,7 +29,7 @@ print(client.capacity())
 | --- | --- | --- |
 | `client.capacity()` | `{"max_parallel": 3, "active": 1, "free": 2}` | `active` counts runs **waiting or running**; `free` is how many more the platform accepts right now. It is a snapshot: another client can take the last slot a moment later, so plan for a submission being refused. |
 | `client.run_status(run_id)` | `{"run_id", "status", "request", "submitted_at", "started_at", "finished_at", "error"}` | `status` is `waiting` (queued, no slot yet), `running`, `finished` (every step done) or `failed`. `request` is the test as submitted — the program text, `n_washes`, `coverage_checks`. On `failed`, `error` is the platform's own message. |
-| `client.run_result(run_id)` | `{"run_id", "images": [{"after_wash", "image_url"}]}` | Only for a `finished` run; while it is not, the call raises. |
+| `client.run_result(run_id)` | `{"run_id", "images": [{"after_wash", "image_url"}]}` | Only for a `finished` run; while it is not, the call raises. On the simulated cage2 `images` is always empty — see **What a finished run leaves** below. |
 
 Every failure is one `WasherError`: an unknown run id (404), a result asked for too early
 (409), a bad run id, or the service being down. Catch it and say which it was — do not
@@ -42,11 +42,27 @@ except WasherError as exc:
     print(f"could not read {run_id}: {exc}")
 ```
 
-**Images.** A finished run often comes back with `images: []`. Report that as what it is —
-the run worked and the result carries no pictures — not as a failed wash, and never fill
-the gap with numbers you did not measure. Ask the human where that run's measurements are;
-the platform has told you everything it is going to. When there *are* images,
-`image_url` is an HTTP URL — fetch it with `requests` before `view_image`.
+**What a finished run leaves.** `images` are coverage pictures: `image_url` is an HTTP URL,
+so fetch it with `requests` before `view_image`, and measure them yourself with
+`retention_check`. On the **simulated cage2 there are never any** — it has no squids, so
+`images` is always `[]`. That is not a failed wash and not an error.
+
+What the simulation computed instead arrives on its own, in the `[Lab platform]` message at
+the end of the run, not from a call you make. Otto reads it off the simulation's GUI, which
+is the only place those numbers exist (`core/platform/sim_readout.py`), and hands you:
+
+- **cell coverage** per wash, in percent of the coverage before the first wash;
+- **mean coverage loss per wash**, the compounding rate across the whole run — the number to
+  compare two programs on;
+- **mean wells a wash did not empty**, and the individual washes that left more than 10
+  full. The per-wash counts below that threshold are **not available** — the GUI draws no
+  marker for them. Do not report them as zero.
+
+Two things to hold on to. The numbers are a **wash model's output, not a measurement of a
+plate**: say so whenever you quote them, because a simulated coverage and a real one read
+exactly alike and nothing downstream can tell them apart. And when the message says the run
+could not be matched on the GUI, that is the honest end of it — ask the human, and never
+fill the gap with numbers you did not read.
 
 **What you cannot ask it.** There is no endpoint that lists runs, and none that cancels
 one. So you cannot discover a `run_id` you were not told, and a started run cannot be

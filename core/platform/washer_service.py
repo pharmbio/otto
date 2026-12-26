@@ -22,6 +22,14 @@ never sees it::
 
     # washer-run: n_washes=4 coverage_checks=2
 
+A finished run answers with its coverage images, with the numbers the platform
+measured itself (``measurements``), or with neither. The second is how the
+simulated cage2 reports: it has no squids to take pictures with, and its wash
+model already holds what the pictures would be measured for. Those numbers are
+reported under the name the service gives their origin, never bare — a coverage
+from a model and a coverage from a plate read alike, and that word is the only
+thing that tells them apart.
+
 This module goes by what the API answers and nothing else. The service is not
 finished and keeps changing, so a belief about how it is built is a belief that
 can go quietly false — and what the agent is then told about a plate is wrong.
@@ -48,7 +56,7 @@ from urllib.parse import urlsplit
 import requests
 
 from core.agents.artifacts import PROGRAM
-from core.platform import egress
+from core.platform import egress, sim_readout
 from core.tools import workspace
 from skills.bluewasher_programming.scripts.prog_lint import lint_prog
 
@@ -99,11 +107,22 @@ _FIELD = re.compile(r"(\w+)[ \t]*=[ \t]*(\S*)")
 
 
 def address() -> Optional[tuple[str, int]]:
-    """The host and port ``egress`` keeps the sandbox away from."""
+    """The service's own host and port."""
     parsed = urlsplit(BASE_URL)
     if not parsed.hostname:
         return None
     return parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80)
+
+
+def addresses() -> list[tuple[str, int]]:
+    """Everything ``egress`` keeps the sandbox away from: the service and the simulation's GUI.
+
+    The GUI is on the list because it is not the read-only page it looks like. The endpoint
+    ``sim_readout`` reads through runs whichever callback it is asked for, and two of that
+    page's callbacks start mock Chris and change the simulation clock. Reading it is plain
+    code's business for the same reason submitting is.
+    """
+    return [found for found in (address(), sim_readout.address()) if found]
 
 
 # ---------------------------------------------------------------------------- #
@@ -156,7 +175,12 @@ class WasherReadClient:
         return self._get(f"/tests/{self._checked(run_id)}")
 
     def run_result(self, run_id: str) -> dict:
-        """``{"run_id", "images": [...]}`` of a finished run (409 while it is not)."""
+        """A finished run's result (409 while it is not).
+
+        ``{"run_id", "images": [...], "measurements": {...} | None}`` — ``images`` are the
+        coverage pictures, ``measurements`` the numbers a platform that measured the plate
+        itself reports in their place. Either may be empty.
+        """
         return self._get(f"/tests/{self._checked(run_id)}/result")
 
     @staticmethod
@@ -366,8 +390,14 @@ def _journal(submission: dict, **fields: Any) -> None:
 # Following a run
 # ---------------------------------------------------------------------------- #
 def poll(refs: list[dict]) -> list[dict]:
-    """Where each accepted run stands (read-only)."""
+    """Where each accepted run stands (read-only).
+
+    The simulation's GUI is asked for its run numbers on the way past, because this is the only
+    moment it can answer: it names a run id only while the run is still on its execution chart.
+    See ``sim_readout``.
+    """
     client = WasherReadClient()
+    sim_readout.learn_run_numbers(ref["id"] for ref in refs or [])
     return [{**ref, **_state_of(client, ref["id"])} for ref in refs or []]
 
 
@@ -385,7 +415,7 @@ def _state_of(client: WasherReadClient, run_id: str) -> dict:
     if status in ("waiting", "running"):
         return {"state": PENDING, "detail": status}
     if status == "finished":
-        return {"state": FINISHED, "detail": _images(client, run_id)}
+        return {"state": FINISHED, "detail": _result(client, run_id)}
     if status != "failed":
         return {"state": FAILED, "detail": UNKNOWN_STATE.format(status=status or "nothing")}
     return {"state": FAILED, "detail": _failure(str(info.get("error") or "failed"))}
@@ -403,17 +433,82 @@ def _failure(error: str) -> str:
             "Someone has to look at it before it is used or washed again.")
 
 
-def _images(client: WasherReadClient, run_id: str) -> str:
+def _result(client: WasherReadClient, run_id: str) -> str:
+    """What a finished run left: its images, the simulation's own numbers, or nothing."""
     try:
-        images = client.run_result(run_id).get("images") or []
+        result = client.run_result(run_id)
     except WasherError as exc:
         return f"finished, but the result could not be read ({exc})"
-    if not images:
+    parts = [part for part in (_images(result.get("images")), _from_the_gui(run_id)) if part]
+    sim_readout.forget(run_id)
+    if not parts:
         return (
-            "finished, and the result carries no images, so there is nothing here to "
-            "measure retention or the empty-well check from. That is the whole of what "
-            "the platform returned — do not treat it as a failed wash, and do not "
-            "guess the numbers. Ask the human where this run's measurements are."
+            "finished, and the result carries no images, so there is nothing here to measure "
+            "retention or the empty-well check from. That is the whole of what the platform "
+            "returned — do not treat it as a failed wash, and do not guess the numbers. Ask "
+            "the human where this run's measurements are."
         )
+    return "finished. " + "\n".join(parts)
+
+
+def _images(images: Any) -> str:
+    if not images:
+        return ""
     shown = ", ".join(f"after wash {image['after_wash']}: {image['image_url']}" for image in images)
-    return f"finished with {len(images)} coverage image(s): {shown}"
+    return f"{len(images)} coverage image(s): {shown}"
+
+
+def _from_the_gui(run_id: str) -> str:
+    """What the simulation drew for this run, said plainly as coming from there.
+
+    The service answers a simulated run with no images, because the simulated cage2 takes none;
+    the numbers its wash model produced go to its GUI and nowhere else, so that is where these
+    come from (``sim_readout``). They are reported under that origin in every case and never
+    bare: a coverage a model computed and a coverage read off a plate are the same shape, and
+    the sentence saying which is which is the only thing that parts them.
+
+    Nothing here is filled in. The GUI draws no per-wash empty count except for the washes it
+    crosses out, so what is reported is the mean and those crosses, and the rest is left unsaid.
+    """
+    found = sim_readout.readout(run_id)
+    if not found:
+        return ""
+    coverage = found.get("coverage") or []
+    lines = [f"No images: this is the simulated cage2, which takes none. The numbers below are "
+             f"its own, read off its GUI (run {found['run_number']}), and are a wash model's "
+             f"output rather than a measurement of a real plate:"]
+    if coverage:
+        shown = ", ".join(f"wash {wash:g}: {value:.1f} %" for wash, value in coverage)
+        lines.append(f"  cell coverage — {shown}")
+        loss = loss_per_wash(coverage)
+        if loss is not None:
+            lines.append(f"  mean coverage loss — {loss:.2f} % per wash, over washes "
+                         f"{coverage[0][0]:g} to {coverage[-1][0]:g}")
+    if "mean_non_empty" in found:
+        lines.append(f"  wells a wash did not empty — {found['mean_non_empty']:.1f} per wash on average")
+    crossed = found.get("crossed_out") or []
+    if crossed:
+        shown = ", ".join(f"wash {wash:g}: {wells:g}" for wash, wells in crossed)
+        lines.append(f"  washes the GUI crossed out, over {sim_readout.MARKED_ABOVE} wells left "
+                     f"full — {shown}")
+    elif coverage:
+        lines.append(f"  no wash was crossed out, so none left more than "
+                     f"{sim_readout.MARKED_ABOVE} wells full. The GUI draws no count for the "
+                     f"rest, so the per-wash numbers are not available here.")
+    return "\n".join(lines)
+
+
+def loss_per_wash(coverage: list[tuple[float, float]]) -> Optional[float]:
+    """Mean relative coverage loss per wash in percent, from the first and the last check.
+
+    The simulation's own GUI plots this number under the same definition
+    (``measured_loss_per_wash`` in its ``sim/gui.py``), so what Otto reports and what a human
+    reads off that plot are one number rather than two that nearly agree. It is a geometric
+    mean: the loss compounds, one wash acting on what the one before it left.
+    """
+    if len(coverage) < 2:
+        return None
+    (first_wash, first), (last_wash, last) = coverage[0], coverage[-1]
+    if last_wash <= first_wash or first <= 0 or last < 0:
+        return None
+    return (1 - (last / first) ** (1 / (last_wash - first_wash))) * 100

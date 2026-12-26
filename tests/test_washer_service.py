@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from core.platform import egress, washer_service
+from core.platform import egress, sim_readout, washer_service
 from core.platform import washer_service as ws
 from core.tools import workspace
 from core.tools.python_executor import python_executor
@@ -428,6 +428,210 @@ def test_poll_says_so_when_a_finished_run_left_no_images(service):
     service.runs["run1"] = finished()
     (result,) = washer_service.poll([{"label": "a.prog", "id": "run1"}])
     assert "no images" in result["detail"]
+
+
+# ---------------------------------------------------------------------------- #
+# The numbers read off the simulation's GUI
+# ---------------------------------------------------------------------------- #
+# The service answers a simulated run with `images: []`; what the wash model computed is only
+# on the Dash GUI. `sim_readout` reads it, which costs two things these tests pin: the run has
+# to be matched to a GUI run *number* while it is still on the execution chart, and the page
+# must only ever be asked for the two callbacks that read.
+
+
+def _gantt(run_id: str, number: int) -> dict:
+    """An execution chart with one run on it, named as the service names its process."""
+    return {"data": [{
+        "name": "BlueWasher",
+        "y": [f"run {number}", f"run {number}"],
+        "hovertext": [f"WashOpt_{run_id}_4", f"WashOpt_{run_id}_9 (planned)"],
+    }]}
+
+
+def _coverage(number: int, crossed: list | None = None) -> dict:
+    traces = [{"name": f"run {number}", "mode": "lines+markers+text",
+               "x": [0, 1, 2, 3],
+               "y": [100.0, 97.57117606388928, 95.33986007641512, 92.84659832827431]}]
+    if crossed:
+        traces.append({"mode": "markers", "customdata": [c for _, c in crossed],
+                       "x": [w for w, _ in crossed],
+                       "hovertemplate": f"run {number}<br>wash %{{x}}: %{{customdata}} wells not empty"})
+    return {"data": traces}
+
+
+def _summary(number: int, mean_non_empty: float = 1.5) -> dict:
+    return {"data": [
+        {"x": [number], "y": [2.44], "hovertemplate": f"run {number}<br>loss per wash: %{{y:.2f}} %"},
+        {"x": [number], "y": [mean_non_empty], "yaxis": "y2",
+         "hovertemplate": f"run {number}<br>non-empty wells per wash: %{{y:.1f}}"},
+    ]}
+
+
+class _GuiStub(BaseHTTPRequestHandler):
+    """Stands in for the Dash page: answers the two read callbacks, records every ask."""
+
+    figures: dict = {}
+    asked: list = []
+
+    def log_message(self, *_args) -> None:
+        pass
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        type(self).asked.append((self.path, body.get("output")))
+        output = body.get("output") or ""
+        if "gantt" in output:
+            response = {"gantt": {"figure": type(self).figures.get("gantt", {"data": []})}}
+        else:
+            response = {"coverage": {"figure": type(self).figures.get("coverage", {"data": []})},
+                        "summary": {"figure": type(self).figures.get("summary", {"data": []})},
+                        "coverage-version": {"data": 1}}
+        raw = json.dumps({"response": response, "multi": True}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+@pytest.fixture
+def gui(monkeypatch):
+    """A stub Dash page, with sim_readout pointed at it and its learned numbers cleared."""
+    _GuiStub.figures, _GuiStub.asked = {}, []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _GuiStub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(sim_readout, "BASE_URL", f"http://127.0.0.1:{server.server_address[1]}")
+    monkeypatch.setattr(sim_readout, "_NUMBERS", {})
+    try:
+        yield _GuiStub
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _followed(service, gui, run_id: str = "run1") -> str:
+    """One poll while the run is active (the chart is up), then one once it has finished."""
+    service.runs[run_id] = {"run_id": run_id, "status": "running", "request": PAYLOAD,
+                            "submitted_at": "2026-12-26T15:00:00Z"}
+    washer_service.poll([{"label": "a.prog", "id": run_id}])
+    service.runs[run_id] = finished(run_id)
+    (result,) = washer_service.poll([{"label": "a.prog", "id": run_id}])
+    assert result["state"] == washer_service.FINISHED
+    return result["detail"]
+
+
+def test_the_run_number_is_taken_off_the_chart_while_the_run_is_active(gui):
+    """The one window there is: nothing else the GUI draws carries a run id at all."""
+    gui.figures["gantt"] = _gantt("abc123", 7)
+    sim_readout.learn_run_numbers(["abc123"])
+    assert sim_readout._NUMBERS == {"abc123": 7}
+
+
+def test_a_number_already_known_is_not_asked_for_again(gui):
+    gui.figures["gantt"] = _gantt("abc123", 7)
+    sim_readout.learn_run_numbers(["abc123"])
+    asked = len(gui.asked)
+    sim_readout.learn_run_numbers(["abc123"])
+    assert len(gui.asked) == asked, "the GUI was asked about a run it had already placed"
+
+
+def test_the_coverage_curve_is_reported_wash_by_wash(service, gui):
+    gui.figures.update(gantt=_gantt("run1", 3), coverage=_coverage(3), summary=_summary(3))
+    detail = _followed(service, gui)
+    assert "wash 0: 100.0 %, wash 1: 97.6 %, wash 2: 95.3 %, wash 3: 92.8 %" in detail
+    assert "2.44 % per wash, over washes 0 to 3" in detail
+    assert "1.5 per wash on average" in detail
+
+
+def test_the_numbers_are_never_reported_without_saying_where_they_came_from(service, gui):
+    """A model's coverage and a plate's coverage are the same shape; only this sentence parts them."""
+    gui.figures.update(gantt=_gantt("run1", 3), coverage=_coverage(3), summary=_summary(3))
+    detail = _followed(service, gui)
+    assert "simulated cage2" in detail and "wash model" in detail
+    assert "read off its GUI (run 3)" in detail
+
+
+def test_a_crossed_out_wash_is_reported_with_its_count(service, gui):
+    gui.figures.update(gantt=_gantt("run1", 3), coverage=_coverage(3, crossed=[(2, 41)]),
+                       summary=_summary(3))
+    assert "wash 2: 41" in _followed(service, gui)
+
+
+def test_the_missing_per_wash_counts_are_declared_missing(service, gui):
+    """The GUI draws a count only for the washes it crosses out; the rest cannot be had."""
+    gui.figures.update(gantt=_gantt("run1", 3), coverage=_coverage(3), summary=_summary(3))
+    detail = _followed(service, gui)
+    assert "not available here" in detail and f"{sim_readout.MARKED_ABOVE} wells" in detail
+
+
+def test_a_run_the_chart_never_showed_goes_to_the_human(service, gui):
+    """Guessing which plot belongs to the run would file a wash curve under the wrong program."""
+    gui.figures.update(gantt={"data": []}, coverage=_coverage(3), summary=_summary(3))
+    assert "Ask the human" in _followed(service, gui)
+
+
+def test_a_gui_that_is_not_there_degrades_to_the_human(service, monkeypatch, closed_port):
+    monkeypatch.setattr(sim_readout, "_NUMBERS", {})
+    monkeypatch.setattr(sim_readout, "BASE_URL", f"http://127.0.0.1:{closed_port}")
+    service.runs["run1"] = finished()
+    (result,) = washer_service.poll([{"label": "a.prog", "id": "run1"}])
+    assert result["state"] == washer_service.FINISHED and "Ask the human" in result["detail"]
+
+
+def test_only_the_two_reading_callbacks_are_ever_asked_for(service, gui):
+    """The same endpoint runs whichever callback it is given: two of this page's start mock
+    Chris and move the clock. The output ids are constants in sim_readout for that reason."""
+    gui.figures.update(gantt=_gantt("run1", 3), coverage=_coverage(3), summary=_summary(3))
+    _followed(service, gui)
+    assert gui.asked, "the GUI was never asked anything"
+    for path, output in gui.asked:
+        assert path == "/_dash-update-component"
+        assert output in (sim_readout._COVERAGE_OUTPUT, sim_readout._EXECUTION_OUTPUT)
+        # The two that write: `toggle` starts and stops mock Chris, `change_speed` moves the
+        # simulation clock. Neither output may ever be asked for. (`start-stop.children` is a
+        # different thing — the button's *label*, which `update_execution` only reads out.)
+        assert "start-stop.n_clicks" not in output and "speed.children" not in output
+
+
+def test_the_gui_is_kept_away_from_the_sandbox_too(gui, output_root):
+    """Reading it is plain code's business: that endpoint can also start mock Chris."""
+    host, port = sim_readout.address()
+    answer = run_code(
+        f"import requests\nrequests.post('http://{host}:{port}/_dash-update-component', json={{}})")
+    assert egress.BLOCKED_HINT in answer
+
+
+def test_the_guard_still_covers_the_service_itself(gui):
+    assert sim_readout.address() in washer_service.addresses()
+    assert washer_service.address() in washer_service.addresses()
+
+
+def test_a_reported_run_is_forgotten(service, gui):
+    gui.figures.update(gantt=_gantt("run1", 3), coverage=_coverage(3), summary=_summary(3))
+    _followed(service, gui)
+    assert "run1" not in sim_readout._NUMBERS
+
+
+def test_loss_per_wash_is_the_definition_the_guis_own_plot_uses():
+    """Geometric mean: each wash acts on what the one before it left, so it compounds.
+
+    The same formula as `measured_loss_per_wash` in the simulation's `sim/gui.py`, so Otto's
+    number and the number a human reads off that plot are one number.
+    """
+    assert ws.loss_per_wash([(0, 100.0), (3, 92.84659832827431)]) == pytest.approx(2.4435, abs=1e-3)
+    # four washes at exactly 10 % each
+    assert ws.loss_per_wash([(0, 100.0), (4, 65.61)]) == pytest.approx(10.0, abs=1e-6)
+    # it is not the arithmetic mean of the total
+    assert ws.loss_per_wash([(0, 100.0), (4, 65.61)]) != pytest.approx((100 - 65.61) / 4)
+
+
+@pytest.mark.parametrize("coverage", [
+    [], [(0, 100.0)],                      # one point says nothing about a per-wash rate
+    [(2, 100.0), (2, 90.0)],               # no washes between the two checks
+    [(0, 0.0), (3, 0.0)],                  # nothing was there to lose
+])
+def test_loss_per_wash_declines_to_answer_what_it_cannot(coverage):
+    assert ws.loss_per_wash(coverage) is None
 
 
 def test_poll_passes_the_services_error_through(service):
