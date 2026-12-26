@@ -799,22 +799,62 @@ def test_the_backlog_is_only_offered_again_when_a_run_ends(platform):
     assert len(fake.submitted) == 2 and len(fake.polled) == 3
 
 
-def test_what_the_platform_would_not_take_is_kept_and_not_counted_as_run(platform):
-    """Nothing accepted: the jobs stay, and the event says so instead of saying finished."""
-    four = jobs("p1", "p2", "p3", "p4")
-    waiting = [dict(job, note="no free slot right now") for job in four]
-    fake = platform(jobs=four, rounds=[([], [], waiting)])
+def test_the_queue_waits_for_a_slot_rather_than_handing_work_back(platform, monkeypatch):
+    """A full platform is waited on: the node asks again until a slot appears."""
+    two = jobs("p1", "p2")
+    waiting = [dict(job, note="no free slot right now") for job in two]
+    fake = platform(
+        jobs=two,
+        # full, full, then room for both
+        rounds=[([], [], waiting), ([], [], waiting), (refs_for("p1", "p2"), [], [])],
+        polls=[finished_for("p1", "p2")],
+    )
+    monkeypatch.setattr(lab_platform, "SLOT_DEADLINE", 1e6)   # the human is not needed here
     update = run_platform(approved_artifacts=[PROGRAM_ARTIFACT])
 
-    assert fake.polled == []            # nothing was accepted, so there is nothing to follow
+    assert len(fake.submitted) == 3 and fake.polled == [refs_for("p1", "p2")]
+    assert "2 of 2 finished" in text_of(update["messages"][0])
+    assert update["platform_backlog"] == [] and update["run_active"] is False
+
+
+def test_a_queue_that_gets_no_slot_goes_to_the_human_and_nothing_is_dropped(platform, answer,
+                                                                            monkeypatch):
+    """The only way out with work still queued: the human says stop, and it is kept."""
+    four = jobs("p1", "p2", "p3", "p4")
+    waiting = [dict(job, note="no free slot right now") for job in four]
+    platform(jobs=four, rounds=[([], [], waiting)])
+    monkeypatch.setattr(lab_platform, "SLOT_DEADLINE", 0)
+
+    payloads = answer("end")
+    update = run_platform(approved_artifacts=[PROGRAM_ARTIFACT])
+
+    assert payloads[0]["type"] == "platform_wait"
+    assert "4 queued, waiting for a slot" in payloads[0]["question"]
     assert update["platform_backlog"] == waiting
-    assert update["approved_artifacts"] == []   # it travels as a job now, never as an artifact
+    assert update["approved_artifacts"] == []   # it travels as a job, never as an artifact
     assert update["run_active"] is True         # which is what routes the next `done` back here
     event = text_of(update["messages"][0])
     assert "status: error" in event and "0 of 4 finished, 4 still to submit" in event
     assert "p1.prog, p2.prog, p3.prog, p4.prog" in event
     assert "no free slot right now" in event
     assert "Do not rewrite them" in event
+
+
+def test_the_human_is_not_asked_about_the_same_slot_twice(platform, answer, monkeypatch):
+    """Told to keep waiting, the node waits on the long budget instead of asking again."""
+    one = jobs("p1")
+    waiting = [dict(job, note="no free slot right now") for job in one]
+    fake = platform(jobs=one,
+                    rounds=[([], [], waiting), ([], [], waiting), (refs_for("p1"), [], [])],
+                    polls=[finished_for("p1")])
+    monkeypatch.setattr(lab_platform, "SLOT_DEADLINE", 0)
+
+    payloads = answer("wait")
+    update = run_platform(approved_artifacts=[PROGRAM_ARTIFACT])
+
+    assert len(payloads) == 1                       # asked once, not once per pass
+    assert len(fake.submitted) == 3
+    assert "status: finished" in text_of(update["messages"][0])
 
 
 def test_re_entering_sends_the_backlog_and_nothing_else(platform):

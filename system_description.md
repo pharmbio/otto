@@ -732,6 +732,8 @@ sequenceDiagram
     Note over graph_nodes,adapter: 🔒 From here it is plain code — no model call
     graph_nodes->>adapter: submit(jobs)
     adapter->>adapter: 🔍 Lint each program
+    adapter->>svc: GET /capacity
+    svc-->>adapter: {free}
     adapter->>adapter: 📝 Journal "in_flight"
     adapter->>svc: POST /tests {protocol, n_washes, coverage_checks}
 
@@ -745,9 +747,9 @@ sequenceDiagram
         end
         adapter->>svc: GET /tests/{run_id}/result
         svc-->>adapter: {images: [...]}
-    else 🕒 Platform full (409)
-        svc-->>adapter: 409 no free capacity
-        adapter->>adapter: 📝 Journal "no_capacity", defer this job and the rest
+    else 🕒 Platform full
+        Note over adapter: GET /capacity said 0 free, so no POST was sent
+        adapter->>adapter: 🧺 Keep the job in the queue
     else ❌ Refused on its merits (422)
         svc-->>adapter: 4xx {detail}
         adapter->>adapter: 📝 Journal "rejected"
@@ -756,19 +758,23 @@ sequenceDiagram
     end
 
     adapter-->>graph_nodes: refs + problems + deferred
-    Note over graph_nodes: 🔁 A deferred job goes in as each run ends — see the next section
+    Note over graph_nodes: 🔁 A queued job goes in as each slot frees, until none are left — see the next section
     graph_nodes-->>human: 📤 [Lab platform] message to the agent
 ```
 
-Four properties of this sequence are deliberate:
+Five properties of this sequence are deliberate:
 
 1. **The bytes are frozen at approval** (gate 3), not read from disk here.
 2. **Only a linter `PASS` is sent.** `PROVISIONAL` means a `<TODO>` placeholder is still
    in the text; the washer would run it as written, skipping the line and washing on
    regardless, so it is treated as not deployable.
-3. **The journal is written before the request, not after.** An answer that never comes
+3. **The free count is read before the first POST.** The node offers its queue again
+   every few seconds, and a POST that can only come back `409` is a round trip and a
+   journal line for nothing. A line in the journal therefore means something went to the
+   washer, not that Otto asked whether it could.
+4. **The journal is written before the request, not after.** An answer that never comes
    still leaves a record.
-4. **Submitting takes the job out of the list it came from.** `approved_artifacts` is
+5. **Submitting takes the job out of the list it came from.** `approved_artifacts` is
    cleared on every exit, and a job the service accepted is gone from the backlog before
    the next pass can see it, so re-entering the node cannot send the same job twice.
 
@@ -792,11 +798,18 @@ BlueWasher interface service: 2 wash tests, 1 free now.
 ## 🧺 A batch bigger than the platform
 
 The washer runs **three** tests at a time and keeps no queue at all. Approve *n* arms and
-the service takes three and answers `409 no free capacity` to the other *n* − 3. **The node
-is the queue.** It submits what fits, follows those runs, feeds the rest in as slots free,
-and keeps anything still unsent so a later visit can send it.
+the service takes three and has nowhere to put the other *n* − 3. **The node is that
+queue, and it holds it to the end.** It submits what fits, follows those runs, offers the
+rest again as slots free, and does not return to the agent while a job is still owed one.
+Seven arms are one approval, one visit to the node, one `[Lab platform]` message:
+`runs: 7 of 7 finished`.
 
-Nothing else can keep it. The approval gate compares file mtimes against
+The division of labour is the point. The agent decides what to build; the human decides
+what to approve; what happens to an approved batch after that is the node's, and no model
+call is part of it. The agent cannot reorder the queue, cannot drop from it, cannot hurry
+it, and is not asked.
+
+Nothing else would keep an unplaced job. The approval gate compares file mtimes against
 `artifact_snapshot`, and that baseline is stamped the moment the human approves — so an
 approved job dropped in this node is a plate that never gets washed, with nothing on
 screen to say so.
@@ -806,104 +819,136 @@ raises the 409 *before* it stores the run and enqueues it (`app.py:55`). A 409 t
 proves nothing started, which is what separates a job worth sending again from one that is
 not.
 
-### Where an unsubmitted job lives
+### Where a queued job lives
 
-One place: **`platform_backlog`**, a plain list in `AgentGraphState`. Plain means LangGraph
-*replaces* it on every write — no reducer, no appending — so the value after each exit from
-the node is the complete current list of jobs still owed a slot. It holds the text frozen
-at approval, so whatever eventually reaches the washer is the bytes the human approved,
-however long it waited and whatever happened to the file meanwhile.
+While the node is working, the queue is a local list inside the drain loop. It reaches the
+graph state only on the one exit that can leave work behind — the human stopping the wait —
+where it is written to **`platform_backlog`**, a plain list in `AgentGraphState`. Plain
+means LangGraph *replaces* it on every write, so the value is always the complete list of
+jobs still owed a slot, never an accumulation. Either way the job carries the text frozen
+at approval, so whatever reaches the washer is the bytes the human approved, however long
+it waited and whatever happened to the file meanwhile.
 
-### What decides a job goes back into it
+### What decides a job stays in the queue
 
 `submit` sorts every job into exactly one of these, and that classification *is* the
 control:
 
-| Outcome                                             | Goes to                  | Sent again? | Why                                                                  |
-| --------------------------------------------------- | ------------------------ | ----------- | -------------------------------------------------------------------- |
-| `201` with a run id                                 | `refs`                   | no          | it is running                                                        |
-| `409`, or never attempted because the batch stopped | **`deferred` → backlog** | **yes**     | the service proved nothing started                                   |
-| linter `FAIL` / `PROVISIONAL`, or `422`             | `problems`               | no          | the bytes have to change first, so it belongs back with the agent    |
-| no answer within 30 s                               | `problems`               | **no**      | it may already be running, and there is no run list to check against |
+| Outcome | Goes to | Offered again? | Why |
+| --- | --- | --- | --- |
+| `201` with a run id | `refs` | no | it is running |
+| no free slot — read from `GET /capacity`, or a `409` | **`deferred` → the queue** | **yes** | nothing started, and a slot is only a matter of time |
+| never attempted, because the batch stopped before it | **`deferred` → the queue** | **yes** | it never left |
+| linter `FAIL` / `PROVISIONAL`, or `422` | `problems` | no | the bytes have to change first, so it belongs back with the agent |
+| no answer within 30 s | `problems` | **no** | it may already be running, and there is no run list to check against |
 
-A job is handed back only when the adapter can prove nothing started. That is the whole
+A job stays in the queue only when the adapter can prove nothing started. That is the whole
 safety rule, and it is why a lost answer is the one case deliberately *dropped* rather than
 retried — the same reasoning as [Why `unknown` stops everything](#why-unknown-stops-everything).
 
-### What sends it again
+### What keeps it moving
 
-Two triggers, both driven by state rather than by anything the agent decides:
+Two things, both plain code, neither of them a model call:
 
 ```mermaid
 flowchart TB
-    accTitle: How An Unsubmitted Job Finds Its Way Back
-    accDescr: submit sorts each job into accepted, kept or dropped. A kept job goes to platform_backlog, which keeps run_active set, so the agent's next done exit line routes through the router back into the platform node and the job is offered again.
+    accTitle: How The Queue Drains Inside One Node Visit
+    accDescr: submit sorts each job into accepted, queued or dropped. The node follows the accepted runs and offers the queue again each time a run ends or, when nothing of its own is running, once every poll interval. It returns only when the queue is empty and nothing is in flight, or when the human stops the wait.
 
-    job["📄 Approved job"] --> submit{{"⚙️ submit(jobs)"}}
+    job["📄 Approved batch"] --> submit{{"⚙️ submit(jobs)"}}
 
     submit -->|"✅ 201 run_id"| refs["🏃 Followed to the end"]
-    submit -->|"🕒 409, or never attempted"| keep["🧺 platform_backlog"]
+    submit -->|"🕒 no free slot"| keep["🧺 Stays in the queue"]
     submit -->|"❌ linter FAIL, 422"| drop["🛑 problems — the agent changes it"]
     submit -->|"⚠️ no answer"| hold["🛑 problems — a human checks the washer"]
 
     refs --> ends["🏁 That run ends"]
-    ends -->|"⏱️ a slot just freed — same node visit"| submit
+    ends -->|"⏱️ its slot just freed"| submit
+    keep -->|"⏱️ every 5 s while nothing of ours runs"| submit
 
-    keep --> active["🚩 run_active stays True"]
-    active -->|"the agent's next HANDOFF: done"| route["🔀 _route_after_lab → lab_platform"]
-    route --> submit
+    ends --> empty{"🧺 empty and nothing in flight?"}
+    empty -->|"yes"| report["📤 One [Lab platform] event → the agent"]
+    empty -->|"no, and the budget ran out"| ask["👤 Keep waiting, or stop?"]
+    ask -->|"keep waiting"| submit
+    ask -->|"stop"| report
 
     classDef keepc fill:#fef9c3,stroke:#ca8a04,stroke-width:2px,color:#713f12
     classDef stop fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#7f1d1d
     classDef ok fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
 
-    class keep,active keepc
+    class keep,ask keepc
     class drop,hold stop
-    class refs ok
+    class refs,report ok
 ```
 
-- **Inside one node visit**, the backlog is offered again **only when a run has just
-  ended**, because that is the only moment this service has room it did not have before.
-  Asking on every poll would be one refusal every 5 s, and the report would be mostly
-  refusals. Seven programs therefore go in over three passes and come back as one event:
-  `runs: 7 of 7 finished`.
-- **Across visits**, a non-empty backlog keeps `run_active` set, and `run_active` is what
-  routes the agent's next `HANDOFF: done` to `lab_platform` instead of to `END`. The agent
-  does not choose to resubmit and cannot; the router sends it there because the state says
-  something is owed. If the agent also wrote a new file in that turn, the approval gate
-  wins the route — and the backlog then travels with the newly approved batch, since the
-  node merges the two.
+- **A run of ours ends.** Its slot is free, so the queue is offered straight away — no
+  sleep, no poll in between. This is the ordinary case: seven arms go in over three passes
+  driven entirely by the runs finishing.
+- **Nothing of ours is running.** Then only the service can move things on, so the queue is
+  offered once every `POLL_INTERVAL`. That costs one `GET /capacity` per pass and nothing
+  else: `submit` reads the free count before it posts, so a job that cannot be placed is
+  never POSTed and never journalled. A `409` is left as the fallback for the race where the
+  count was right when read and wrong a moment later.
+
+### The two waiting budgets
+
+Polling blocks the turn, so the node distinguishes what it is waiting *on*:
+
+| Waiting on | Budget | Why |
+| --- | --- | --- |
+| a run of ours to end | `POLL_DEADLINE` = 900 s | it frees its own slot, and a run can outlive any budget we pick |
+| a slot, with nothing of ours running | `SLOT_DEADLINE` = 120 s | that room is someone else's to give back, and it may never come |
+
+When a budget runs out the human gets the `platform_wait` question — *keep waiting*, or
+*stop following* — with the queue named in it. Answering **keep waiting** settles it for the
+rest of the batch: the node switches to the long budget and does not ask again every two
+minutes.
+
+### Across visits
+
+The node only hands work back when the human stops the wait. Then `platform_backlog` (and
+`platform_refs`, for runs still going) survive in the checkpoint, and a non-empty backlog
+keeps `run_active` set — which is what routes the agent's next `HANDOFF: done` to
+`lab_platform` instead of to `END`:
+
+```python
+if marker == DONE_HANDOFF:
+    if changed_artifacts(...): return "human_approval"   # a new file takes priority
+    if state.get("run_active"): return "lab_platform"    # the queue's way back in
+    return END
+```
+
+If the agent wrote a new file in that turn, the approval gate wins the route — and the
+queue then travels with the newly approved batch, since the node merges the two.
 
 ### What stops it going twice
 
 Three independent locks, in the same spirit as the [three locks on the submit
 path](#-the-three-locks-on-the-submit-path):
 
-| Lock | Where | What it does |
-| --- | --- | --- |
-| **1. The list is reassigned, not appended to** | `backlog = adapter.submit(backlog)[2]` | a job the service accepted is out of the list before the next feed can see it |
-| **2. `approved_artifacts` is always cleared** | `_done` | the artifacts can never re-enter as jobs; the backlog is the single carrier, so exactly one copy of each pending job exists in the state |
+| Lock                                            | Where                                           | What it does                                                                                                                                                                                          |
+| ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1. The list is reassigned, not appended to**  | `backlog = adapter.submit(backlog)[2]`          | a job the service accepted is out of the list before the next feed can see it                                                                                                                         |
+| **2. `approved_artifacts` is always cleared**   | `_done`                                         | the artifacts can never re-enter as jobs; the backlog is the single carrier, so exactly one copy of each pending job exists in the state                                                              |
 | **3. A re-approval replaces, never duplicates** | `_merge`, keyed on the artifact's `source` path | approving a revised program swaps it for its backlog entry rather than queueing beside it — and the path, not the file name, is the key, so two programs called `wash.prog` in two folders stay apart |
 
 ### How it ends
 
-The backlog empties → `run_active` goes false → the next `done` routes to `END`. Nothing
-else clears it. If the human ends the turn with jobs still waiting, they stay in the
-checkpoint and the conversation's next `done` picks them up.
+Normally the queue empties and every run ends, and the node returns one event with
+`run_active` false — the agent's next `done` goes to `END`. The only other way out is the
+human stopping the wait: then the queue and the runs still going stay in the checkpoint,
+`run_active` stays true, and the next `done` re-enters the node and picks them up. Nothing
+clears a queued job but sending it.
 
 ### What this does not control
 
-- **No retry cap.** While the platform stays full, every agent turn that ends in `done`
-  costs one more attempt. `CallLimitMiddleware` and `RECURSION_LIMIT` bound it inside an
-  activation, and the event text tells the agent to ask the human rather than keep trying,
-  but nothing enforces that.
-- **No expiry.** A program approved on Monday can reach the washer on Friday. The approval
-  is still valid by the state's logic; whether it is still valid in the lab is a question
-  the state cannot answer.
-- **Slots held by someone else.** If the platform is full because mock Chris holds the
-  slots and none of Otto's runs are in flight, the node reports and hands back rather than
-  blocking the turn on something it cannot observe. The backlog survives; the next `done`
-  tries again.
+- **A platform that stays full.** The node waits, and after `SLOT_DEADLINE` it is the
+  human's call, not the agent's. There is no automatic give-up and no automatic give-in.
+- **No expiry.** A program approved on Monday can reach the washer on Friday if the human
+  keeps saying *keep waiting* or keeps resuming. The approval is still valid by the state's
+  logic; whether it is still valid in the lab is a question the state cannot answer.
+- **A blocked turn.** `RUN_LOCK` is process-global, so while the node waits on slots no
+  other conversation can run a turn. That is what `SLOT_DEADLINE` is short for.
 
 ---
 
@@ -917,7 +962,7 @@ stateDiagram-v2
     [*] --> Submitting: 🚀 POST /tests
 
     Submitting --> Accepted: ✅ 201 run_id
-    Submitting --> Deferred: 🕒 409 the platform is full
+    Submitting --> Queued: 🕒 No free slot
     Submitting --> Refused: ❌ 422 invalid, or the linter stopped it
     Submitting --> NotSent: 🔌 No connection
     Submitting --> Unknown: ⚠️ No answer in 30 s
@@ -932,14 +977,14 @@ stateDiagram-v2
     }
 
     Accepted --> [*]: 🏁 One platform event
-    Deferred --> Submitting: 🔁 A run ends, or the agent finishes again
+    Queued --> Submitting: 🔁 A slot frees; the node keeps offering it
     NotSent --> Submitting: 🔁 Same — nothing left, so it is safe to send
     Refused --> [*]: 🏁 Reported in note; its bytes have to change
     Unknown --> [*]: 🏁 Reported in note, batch stopped
 
-    note right of Deferred
-        🕒 The 409 is raised before the run is stored,
-        so nothing started: kept in platform_backlog
+    note right of Queued
+        🕒 Read from GET /capacity, or a 409 raised
+        before the run is stored: nothing started
     end note
 
     note right of Unknown
@@ -1028,7 +1073,7 @@ written **before** the request goes out. It is the only record that survives a l
 | --- | --- |
 | `in_flight` | written before the POST; a line with no follow-up means the process died mid-request |
 | `accepted` | the service returned a `run_id` |
-| `no_capacity` | the platform was full, so nothing was sent; the job is kept in `platform_backlog` and the rest of that pass waits with it |
+| `no_capacity` | a `409` lost the race with `GET /capacity`: nothing was sent, and the job stays in the queue. Rare — the free count is read before any POST, so a full platform normally leaves no line here at all |
 | `rejected` | the service answered 4xx/5xx on this request's merits; the batch continues with the next job |
 | `unreachable` | no connection was made, so nothing was sent; the batch stops |
 | `unknown` | sent, no answer; it may or may not have been accepted. **The batch stops** |
@@ -1062,7 +1107,7 @@ A replacement is a plain module with six names, plus one optional:
 | `PENDING` / `FINISHED` / `FAILED` | the run states `poll` reports                                                                  |
 | `address()`                       | `(host, port)` the sandbox may not reach, or `None`                                            |
 | `jobs_from(approved)`             | `[{"label", "source", "payload"}]`; `[]` means "nothing here is mine", and the human stands in |
-| `submit(jobs)`                    | `([{"label", "id"}], [problem lines], [jobs it did not send])` — the only place a run starts   |
+| `submit(jobs)`                    | `([{"label", "id"}], [problem lines], [jobs it did not send])` — the only place a run starts; the third list is what the node keeps offering |
 | `poll(refs)`                      | `[{**ref, "state": ..., "detail": str}]`                                                       |
 | `describe(jobs)` *(optional)*     | what approving this batch would mean, for the approval screen                                  |
 

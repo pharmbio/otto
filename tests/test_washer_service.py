@@ -323,7 +323,9 @@ def test_submit_posts_the_approved_payload_once(service, output_root):
 
     assert problems == [] and deferred == []
     assert refs == [{"label": "wash_a.prog", "id": "run1"}]
-    assert service.calls == [("POST", "/tests", PAYLOAD)]
+    # The free count is read first: the caller offers a queue again every few
+    # seconds, and a POST that can only come back 409 is a round trip for nothing.
+    assert service.calls == [("GET", "/capacity", None), ("POST", "/tests", PAYLOAD)]
 
 
 def test_submit_sends_the_approved_text_even_after_the_file_changed(service, output_root, tmp_path):
@@ -333,8 +335,9 @@ def test_submit_sends_the_approved_text_even_after_the_file_changed(service, out
     path.write_text(BAD_PROGRAM, encoding="utf-8")  # edited between approval and submission
 
     washer_service.submit(jobs)
-    assert service.calls[0][2]["protocol"] == SENT_PROGRAM      # approved text, not the edit
-    assert "99999" not in service.calls[0][2]["protocol"]       # BAD_PROGRAM never reached it
+    (posted,) = [body for method, _, body in service.calls if method == "POST"]
+    assert posted["protocol"] == SENT_PROGRAM      # approved text, not the edit
+    assert "99999" not in posted["protocol"]       # BAD_PROGRAM never reached it
 
 
 def test_submit_refuses_a_program_the_linter_fails(service, output_root):
@@ -376,6 +379,32 @@ def test_submit_hands_back_what_a_full_platform_would_not_take(service, output_r
     assert all("no free slot" in j["note"] for j in deferred)
     # One pool for the whole service: full for b is full for c, so c is not asked.
     assert len([c for c in service.calls if c[0] == "POST"]) == 2
+
+
+def test_a_full_platform_is_not_posted_to_at_all(service, output_root):
+    """The caller offers a queue every few seconds, so a doomed POST is never sent.
+
+    It also keeps the journal readable: a line there means something went to the
+    washer, not that Otto asked whether it could.
+    """
+    service.capacity = {"max_parallel": 3, "active": 3, "free": 0}
+    refs, problems, deferred = washer_service.submit(
+        washer_service.jobs_from([program("a.prog"), program("b.prog")]))
+
+    assert refs == [] and problems == []
+    assert [j["label"] for j in deferred] == ["a.prog", "b.prog"]
+    assert [c[0] for c in service.calls] == ["GET"]      # one capacity read, no POST
+    assert journal() == []
+
+
+def test_the_free_count_is_read_once_for_the_whole_batch(service, output_root):
+    service.capacity = {"max_parallel": 3, "active": 1, "free": 2}
+    refs, _, deferred = washer_service.submit(
+        washer_service.jobs_from([program("a.prog"), program("b.prog"), program("c.prog")]))
+
+    assert [r["label"] for r in refs] == ["a.prog", "b.prog"]
+    assert [j["label"] for j in deferred] == ["c.prog"]
+    assert [c[0] for c in service.calls] == ["GET", "POST", "POST"]
 
 
 def test_a_deferred_job_keeps_the_text_that_was_approved(service, output_root):

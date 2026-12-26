@@ -4,8 +4,8 @@ Until now a stand-in node asked the human to play the platform. What the service
 can run it now runs; the rest the human still answers for, so nothing the agent
 builds loses its outcome channel:
 
-1. a run already being followed (``platform_refs``) or a job still to send
-   (``platform_backlog``) → carry on with it;
+1. a run left running, or a job left queued, when the human stopped the wait
+   (``platform_refs`` / ``platform_backlog``) → carry on with it;
 2. else, what the adapter takes from the approved artifacts → submit, then poll;
 3. else → ask the human, as the stand-in did (a process file has no automated
    route here: the orchestrator's own default is that an added process is
@@ -20,19 +20,27 @@ the failed step (``run_active`` stays true), so a fix without a file change
 comes back here.
 
 **A batch is bigger than the platform.** The washer takes three tests at a time
-and keeps no queue, so a round of seven comes back refused four times over. The
-node is that queue: it submits what fits, follows the runs, and feeds the rest in
-as each run ends and a slot frees. What it still could not send is kept in
-``platform_backlog`` and goes with the next visit — it is approved text, and
-approval is not something to spend twice. Nothing else holds it: the approval
-gate reads file mtimes, and those were baselined the moment the human approved,
-so a job dropped here is a plate that never gets washed and nothing on screen
-that says so. Submitting takes a job *out* of the backlog, which is what keeps
-re-entering the node from sending it twice.
+and keeps no queue, so a round of seven is three tests and four refusals. The
+node is that queue, and it holds it to the end: it submits what fits, follows
+those runs, offers the rest again as slots free, and does not return to the
+agent while a job is still owed one. The agent decides what to build and the
+human decides what to approve; what happens to an approved batch after that is
+this node's and no model call is part of it.
 
-Polling blocks the turn. After ``POLL_DEADLINE`` without progress the human
-decides whether to keep waiting: a run can outlive any budget we pick, and the
-service has no endpoint to cancel one.
+A job the node could not place is kept in ``platform_backlog``, which only
+outlives the visit when the human stops the wait. Nothing else would hold it:
+the approval gate reads file mtimes, and those were baselined the moment the
+human approved, so a job dropped here is a plate that never gets washed and
+nothing on screen that says so. Submitting takes a job *out* of the queue, which
+is what keeps a second visit from sending it twice.
+
+Polling blocks the turn, so the two waits have different budgets.
+``POLL_DEADLINE`` covers a run of ours: it will free its own slot, and a run can
+outlive any budget we pick, so the human is only asked after a long silence.
+``SLOT_DEADLINE`` covers waiting for room with nothing of ours running — that
+room is someone else's to give back, and the turn is blocked meanwhile, so the
+human is asked much sooner. Either way the question is the same one, and
+answering "keep waiting" settles it for the rest of the batch.
 """
 
 from __future__ import annotations
@@ -44,8 +52,13 @@ from core.agents.human_approve import ask_human
 from core.agents.platform_event import ERROR, FINISHED, NOT_GIVEN, PlatformEvent, to_message
 from core.platform.active import adapter
 
-POLL_INTERVAL = 5.0   # seconds between two status requests
-POLL_DEADLINE = 900.0  # seconds without progress before the human is asked
+POLL_INTERVAL = 5.0    # seconds between two status requests
+POLL_DEADLINE = 900.0  # seconds without progress, while our own runs are going
+#: Seconds to wait for a slot while **none** of our runs are in flight. A run we are
+#: following frees its slot by itself, so the long budget is right for it; a platform busy
+#: with someone else's work may stay busy, and the turn is blocked meanwhile, so the human
+#: is asked much sooner.
+SLOT_DEADLINE = 120.0
 
 #: What the event says about the jobs the platform had no room for. The agent
 #: reads this and must not rewrite the files: they are approved as they are, and
@@ -98,52 +111,64 @@ def _job_key(job: dict) -> str:
 # Submitting and following
 # ---------------------------------------------------------------------------- #
 def _drain(refs: list[dict], jobs: list[dict]) -> dict[str, Any]:
-    """Send the batch and follow it, feeding the backlog as each run frees a slot.
+    """Send the batch and follow it to the end, feeding the queue as slots free.
 
-    The backlog is tried on the first pass and then only when a run has just
-    ended, because that is the only moment this service has room it did not have
-    before. Asking it on every pass would be one refusal every
-    ``POLL_INTERVAL``, and the report would be mostly refusals.
+    The node does not come back to the agent with work in hand. It submits what
+    fits, follows those runs, and offers the rest again whenever room appears —
+    until every job has either run, failed, or been taken out of the queue for a
+    reason the agent has to act on. One visit, one event, the whole batch.
 
-    The loop ends when nothing of ours is running: either the batch is through,
-    or the platform would take none of what is left and the slots are held by
-    someone we cannot see. Waiting on those would block the turn on a thing we
-    cannot observe, so the rest goes back in the backlog and travels with the
-    next visit instead.
+    When runs of ours are going, the service is offered the queue only as each
+    one ends, because that is the only moment it has room it did not have
+    before. When none are, there is nothing to wait on but the service itself,
+    so the queue is offered once every ``POLL_INTERVAL`` — one ``GET /capacity``
+    per pass, since ``submit`` reads the free count before it posts anything.
+
+    The only way out with work still queued is the human: ``SLOT_DEADLINE``
+    without a slot (or ``POLL_DEADLINE`` without progress while runs are going)
+    puts the question to them, and what they leave behind is kept.
     """
     submitted = len(refs) + len(jobs)
     backlog = list(jobs)
     problems: list[str] = []
     results: dict[str, dict] = {}     # run id -> its result, kept as each run ends
     deadline = time.monotonic() + POLL_DEADLINE
-    freed = True                      # the first pass: the whole batch is still to send
+    offer = True                      # ask the service for room on this pass
+    patient = False                   # the human has said to keep waiting for a slot
 
     while True:
-        if backlog and freed:
+        if backlog and offer:
             accepted, trouble, backlog = adapter.submit(backlog)
             refs += accepted
             problems += trouble
             if accepted:
                 deadline = time.monotonic() + POLL_DEADLINE
-        freed = False
+        offer = False
 
         in_flight = [ref for ref in refs if ref["id"] not in results]
-        if not in_flight:
+        if not in_flight and not backlog:
             return _report(refs, list(results.values()), problems, backlog, submitted)
 
-        latest = adapter.poll(in_flight)
-        for outcome in latest:
-            if outcome["state"] != adapter.PENDING:
-                results[outcome["id"]] = outcome
-                freed = True
-        if freed:
-            deadline = time.monotonic() + POLL_DEADLINE
-            continue   # a slot just opened: offer the backlog before waiting again
+        latest: list[dict] = []
+        if in_flight:
+            latest = adapter.poll(in_flight)
+            for outcome in latest:
+                if outcome["state"] != adapter.PENDING:
+                    results[outcome["id"]] = outcome
+                    offer = True
+            if offer:
+                deadline = time.monotonic() + POLL_DEADLINE
+                continue   # a slot just opened: offer the queue before waiting again
+        else:
+            # Nothing of ours is running, so only the service can move this on.
+            offer = True
+            if not patient:
+                deadline = min(deadline, time.monotonic() + SLOT_DEADLINE)
 
         if time.monotonic() >= deadline:
             choice, _ = ask_human({
                 "type": "platform_wait",
-                "question": f"{adapter.NAME}: {_lines(_result_lines(latest))}",
+                "question": f"{adapter.NAME}: {_status(latest, backlog)}",
                 "options": [
                     {"key": "wait", "label": "Keep waiting"},
                     {"key": "end", "label": "Stop following the run"},
@@ -152,8 +177,18 @@ def _drain(refs: list[dict], jobs: list[dict]) -> dict[str, Any]:
             if choice != "wait":
                 return _stopped(refs, list(results.values()), problems,
                                 backlog, in_flight, submitted)
+            patient = True   # asked and answered: do not ask again every two minutes
             deadline = time.monotonic() + POLL_DEADLINE
         time.sleep(POLL_INTERVAL)
+
+
+def _status(latest: list[dict], backlog: list[dict]) -> str:
+    """Where the batch stands, for the human being asked whether to keep waiting."""
+    lines = _result_lines(latest)
+    if backlog:
+        lines.append(f"{len(backlog)} queued, waiting for a slot: "
+                     + ", ".join(str(job.get("label")) for job in backlog))
+    return _lines(lines) or "nothing to report"
 
 
 # ---------------------------------------------------------------------------- #
@@ -174,7 +209,7 @@ def _report(refs: list[dict], results: list[dict], problems: list[str],
     backlog = list(backlog or [])
     submitted = len(refs) if submitted is None else submitted
     failed, finished = _outcomes(results)
-    status = ERROR if failed or (not finished and (problems or backlog)) else FINISHED
+    status = _status_of(failed, finished, problems, backlog)
     return _done(status, _event(
         status=status,
         runs=_split(submitted, finished, failed, backlog),
@@ -195,7 +230,7 @@ def _stopped(refs: list[dict], results: list[dict], problems: list[str],
     """
     failed, finished = _outcomes(results)
     event = _event(
-        status=ERROR if failed else FINISHED,
+        status=_status_of(failed, finished, problems, backlog, running=len(in_flight)),
         runs=_split(submitted, finished, failed, backlog, following=len(in_flight)),
         process=_labels(refs),
         device_response=_lines(_result_lines(failed)),
@@ -205,6 +240,23 @@ def _stopped(refs: list[dict], results: list[dict], problems: list[str],
     update = _done("end", event, backlog=backlog, following=in_flight)
     update["run_active"] = True   # there is something left to come back to
     return update
+
+
+def _status_of(failed: list[dict], finished: list[dict], problems: list[str],
+               backlog: list[dict], running: int = 0) -> str:
+    """``error`` or ``finished`` for the round, by the one rule both reports use.
+
+    A failure is an error, plainly. So is a round where **nothing** of it ran and
+    something is still owed — "finished" over a batch the platform never started
+    reads as a round that happened, and the plates say otherwise. A run still
+    going counts as something happening: the human stopped watching it, which is
+    not the same as it going wrong.
+    """
+    if failed:
+        return ERROR
+    if not finished and not running and (problems or backlog):
+        return ERROR
+    return FINISHED
 
 
 def _outcomes(results: list[dict]) -> tuple[list[dict], list[dict]]:

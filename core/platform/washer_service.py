@@ -99,6 +99,10 @@ UNKNOWN_STATE = (
 
 JOURNAL_NAME = "washer_submissions.jsonl"
 
+#: Why a job was handed back rather than sent. The caller shows it to the human,
+#: so it says what is true of the plate: nothing started.
+FULL = f"{NAME} has no free slot right now"
+
 _RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 # The endpoints the agent may reach. Everything else, including POST /tests, is
@@ -337,6 +341,13 @@ def submit(jobs: list[dict]) -> tuple[list[dict], list[str], list[dict]]:
     problems: list[str] = []
     deferred: list[dict] = []
     halted = ""
+    # How many the service will take, read once before the first job that would
+    # go out. The caller offers the backlog again every few seconds while a
+    # queue drains, and a POST that can only come back 409 is a journal line and
+    # a round trip for nothing. ``None`` means the service would not say, and
+    # then the 409 below is what finds out.
+    free: Optional[int] = None
+    asked = False
     for job in jobs or []:
         label = str(job.get("label") or "program.prog")
         if halted:
@@ -352,6 +363,12 @@ def submit(jobs: list[dict]) -> tuple[list[dict], list[str], list[dict]]:
             problems.append(
                 f"{label}: not submitted, the BlueWasher linter says {report['status']} — {why}"
             )
+            continue
+
+        if not asked:
+            free, asked = _free_slots(), True
+        if free is not None and free <= 0:
+            deferred.append(_deferred(job, FULL))
             continue
 
         submission = {
@@ -370,9 +387,7 @@ def submit(jobs: list[dict]) -> tuple[list[dict], list[str], list[dict]]:
             # would bury the lines that do need reading.
             _journal(submission, state="no_capacity", detail=str(exc))
             deferred.append(_deferred(job, str(exc)))
-            # One pool for the whole service: full for this job is full for the
-            # next, so stop asking and let the rest wait with it.
-            halted = str(exc)
+            free = 0   # one pool for the whole service: full for this job is full for the next
         except WasherTimeout as exc:
             _journal(submission, state=UNKNOWN, detail=str(exc))
             problems.append(
@@ -391,6 +406,8 @@ def submit(jobs: list[dict]) -> tuple[list[dict], list[str], list[dict]]:
         else:
             _journal(submission, state="accepted", run_id=run_id)
             refs.append({"label": label, "id": run_id})
+            if free is not None:
+                free -= 1
     return refs, problems, deferred
 
 
@@ -419,7 +436,7 @@ def _post(payload: dict) -> str:
     if response.status_code == 409:
         # The only 409 POST /tests gives: every slot is busy. The service has no
         # queue, so the job is not lost here, it is simply not started yet.
-        raise WasherNoCapacity(f"{NAME} has no free slot right now: {_detail(response)}")
+        raise WasherNoCapacity(f"{FULL}: {_detail(response)}")
     if response.status_code >= 400:
         raise WasherError(f"{NAME} answered {response.status_code}: {_detail(response)}")
     return str(response.json()["run_id"])
