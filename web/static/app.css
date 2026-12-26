@@ -236,13 +236,17 @@ a { color: var(--accent); }
  * sit together because the second is only meaningful about the first. A rule
  * to their left separates them from the task's own chips without a box. */
 .engine {
-  display: flex;
+  display: none;            /* until /api/state says what is answering */
   align-items: center;
   gap: 8px;
   align-self: center;
   padding: 0 12px;
   margin-right: 4px;
   border-left: 1px solid var(--line);
+}
+
+.engine[data-ready] {
+  display: flex;
 }
 
 .engine .model {
@@ -263,6 +267,7 @@ a { color: var(--accent); }
    * native menu still shows every label in full. */
   max-width: 17ch;
   text-overflow: ellipsis;
+  text-align-last: right;   /* the value sits against the chevron, not far from it */
   background: none;
   border: 1px solid transparent;
   border-radius: var(--radius);

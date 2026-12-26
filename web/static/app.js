@@ -85,14 +85,17 @@ function paintTopMeta() {
  * in the activity bar and the task row, the task's id heads the transcript,
  * and the file count is in the pane that lists them. */
 function paintEngine() {
+  // Nothing is known about the engine until /api/state answers, and a dash
+  // standing in for a model name says less than an empty header does.
   if (!state.app) return;
   // The service name, not the path it came by: "Qwen/Qwen3.8-27B" reads as one
   // thing and the org prefix is the same for every model the lab has.
-  const model = state.app.model || "—";
+  const model = state.app.model || "";
   const node = $("hdr-model");
   node.textContent = model.includes("/") ? model.split("/").pop() : model;
   node.title = model;
   paintThinking();
+  document.querySelector(".engine").dataset.ready = "";
 }
 
 /* How hard the model thinks. The default is in .env and the lab sets it there;
